@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireUser } from '@/lib/auth/rbac';
-import { getGateway } from '@/lib/payments';
+import { activeGatewayId, getGateway } from '@/lib/payments';
 import { RATE_LIMITS, rateLimit } from '@/lib/rate-limit';
 import { AppError, fail, handleApiError, ok } from '@/lib/api';
 import { topupSchema } from '@/lib/validation';
@@ -43,7 +43,13 @@ export async function POST(req: NextRequest) {
     }
 
     const amountRial = tomanToRial(input.amountToman);
-    const gateway = getGateway(input.provider);
+    /* کاربر نمی‌تواند درگاه دلخواه (مثلاً درگاه آزمایشی) را انتخاب کند؛
+       فقط درگاهی که مدیر فعال کرده پذیرفته می‌شود. */
+    const active = await activeGatewayId();
+    if (input.provider && input.provider.toLowerCase() !== active) {
+      throw new AppError('درگاه انتخاب‌شده فعال نیست.');
+    }
+    const gateway = await getGateway(active);
 
     const payment = await prisma.payment.create({
       data: {

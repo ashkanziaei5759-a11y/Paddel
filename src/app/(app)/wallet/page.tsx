@@ -15,8 +15,13 @@ import { Icon } from '@/components/ui/Icon';
 export const metadata: Metadata = { title: 'کیف پول' };
 export const dynamic = 'force-dynamic';
 
-export default async function WalletPage() {
+export default async function WalletPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ payment?: string; message?: string }>;
+}) {
   const user = await requirePage();
+  const { payment: paymentStatus, message: paymentMessage } = await searchParams;
 
   const [wallet, transactions, unread] = await Promise.all([
     getWallet(user.id),
@@ -33,6 +38,7 @@ export default async function WalletPage() {
       <TopBar title="کیف پول" subtitle="موجودی و تراکنش‌ها" unread={unread} />
 
       <div className="page-pad stagger space-y-4 pt-2">
+        {paymentStatus && <PaymentResult status={paymentStatus} message={paymentMessage} />}
         {/* کارت موجودی */}
         <section className="card-dark p-6">
           <div className="relative">
@@ -102,5 +108,25 @@ export default async function WalletPage() {
         </section>
       </div>
     </>
+  );
+}
+
+/** نتیجه‌ی بازگشت از درگاه پرداخت */
+function PaymentResult({ status, message }: { status: string; message?: string }) {
+  const view =
+    status === 'success'
+      ? { icon: '✅', title: 'پرداخت موفق بود و کیف پول شارژ شد.', cls: 'bg-success/10 text-success' }
+      : status === 'pending'
+        ? { icon: '⏳', title: 'پرداخت در حال بررسی است.', cls: 'bg-warning/10 text-warning' }
+        : { icon: '⚠️', title: 'پرداخت انجام نشد.', cls: 'bg-danger/10 text-danger' };
+  return (
+    <div role="status" className={cn('rounded-2xl px-4 py-3 text-xs font-bold leading-6', view.cls)}>
+      <p>
+        {view.icon} {view.title}
+      </p>
+      {message && status !== 'success' && (
+        <p className="mt-0.5 text-[11px] font-semibold opacity-90">{message.slice(0, 200)}</p>
+      )}
+    </div>
   );
 }

@@ -5,17 +5,25 @@ import { MockGateway } from './mock';
 import { NextpayGateway } from './nextpay';
 import { ZarinpalGateway } from './zarinpal';
 import { ZibalGateway } from './zibal';
+import { getPaymentConfig, type PaymentConfig } from './config';
 
-const registry: Record<string, () => PaymentGateway> = {
+const registry: Record<string, (cfg?: PaymentConfig) => PaymentGateway> = {
   mock: () => new MockGateway(),
-  zarinpal: () => new ZarinpalGateway(),
+  zarinpal: (cfg) =>
+    new ZarinpalGateway(
+      cfg ? { merchantId: cfg.zarinpalMerchantId, sandbox: cfg.zarinpalSandbox } : {},
+    ),
   zibal: () => new ZibalGateway(),
   nextpay: () => new NextpayGateway(),
 };
 
-/** درگاه فعال بر اساس متغیر محیطی PAYMENT_PROVIDER */
-export function getGateway(id?: string): PaymentGateway {
-  const key = (id || process.env.PAYMENT_PROVIDER || 'mock').toLowerCase();
+/**
+ * درگاه فعال: اول تنظیمات پنل مدیر، بعد متغیر محیطی PAYMENT_PROVIDER.
+ * `id` برای تأیید پرداختی است که قبلاً با درگاه مشخصی شروع شده.
+ */
+export async function getGateway(id?: string): Promise<PaymentGateway> {
+  const cfg = await getPaymentConfig();
+  const key = (id || cfg.provider || 'mock').toLowerCase();
 
   // درگاه آزمایشی هر پرداختی را «موفق» اعلام می‌کند؛
   // فعال بودن آن در تولید یعنی شارژ رایگان کیف پول.
@@ -40,12 +48,17 @@ export function getGateway(id?: string): PaymentGateway {
       'GATEWAY_NOT_CONFIGURED',
     );
   }
-  return factory();
+  return factory(cfg);
+}
+
+/** شناسه‌ی درگاه فعال فعلی */
+export async function activeGatewayId(): Promise<string> {
+  return (await getPaymentConfig()).provider;
 }
 
 export function availableGateways(): { id: string; title: string }[] {
   return Object.values(registry).map((f) => {
-    const g = f();
+    const g = f(undefined);
     return { id: g.id, title: g.title };
   });
 }

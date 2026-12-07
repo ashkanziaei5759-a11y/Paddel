@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { runNotificationRules, schedulerToken } from '@/lib/notification-rules';
 import { handleApiError, ok, AppError } from '@/lib/api';
 import { settleDueMatches } from '@/lib/matches';
+import { reconcilePendingPayments } from '@/lib/payments/settle';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,9 @@ export async function GET(req: NextRequest) {
     /* بازی‌های بازِ تمام‌شده: سهم بازیکنان به میزبان پرداخت می‌شود و
        درخواست‌هایی که تأیید نشده‌اند بازمی‌گردند */
     const settled = rules.ran ? await settleDueMatches() : 0;
-    return ok({ ...rules, settled });
+    /* پرداخت‌هایی که کاربر بعد از پرداخت به سایت برنگشت، با درگاه تأیید می‌شوند */
+    const payments = rules.ran ? await reconcilePendingPayments() : null;
+    return ok({ ...rules, settled, payments });
   } catch (error) {
     return handleApiError(error);
   }
