@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { normalizePhone } from './utils';
+import { normalizePhone, parseWalletTopupAmount } from './utils';
+import { MAX_WALLET_TOPUP_TOMAN, MIN_WALLET_TOPUP_TOMAN } from './constants';
 import { toEnDigits } from './datetime';
 import { isValidCardNumber, isValidIban, normalizeDigits, normalizeIban } from './bank';
 
@@ -106,6 +107,8 @@ export const createBookingSchema = z.object({
   voucherCode: z.string().trim().min(3).max(40).optional(),
   /** باقی‌مانده‌ی هزینه با امتیاز پرداخت شود، نه کیف پول */
   payWithPoints: z.boolean().optional(),
+  /** پرداخت هزینه با ستاره */
+  payWithStars: z.boolean().optional(),
 });
 
 export const cancelBookingSchema = z.object({
@@ -115,7 +118,11 @@ export const cancelBookingSchema = z.object({
 // --- Wallet / Payments -----------------------------------------------------
 
 export const topupSchema = z.object({
-  amountToman: zTomanAmount,
+  amountToman: z.union([z.number(), z.string()])
+    .transform(parseWalletTopupAmount)
+    .pipe(z.number({ invalid_type_error: 'مبلغ شارژ را به تومان و به‌صورت عدد صحیح وارد کنید.' })
+      .min(MIN_WALLET_TOPUP_TOMAN, 'حداقل مبلغ شارژ ۱۰ هزار تومان است.')
+      .max(MAX_WALLET_TOPUP_TOMAN, 'حداکثر مبلغ شارژ ۱۰۰ میلیون تومان است.')),
   provider: z.string().trim().optional(),
 });
 
@@ -176,6 +183,21 @@ export const adminUpdateUserSchema = z.object({
   status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
   phone: zPhone.optional(),
   resetPassword: zPassword.optional(),
+  discountPercent: z.coerce.number().int().min(0, 'درصد تخفیف حداقل ۰ است.').max(100, 'درصد تخفیف حداکثر ۱۰۰ است.').optional(),
+  maxNegativeBalanceToman: z.union([
+    z.number().int().safe(),
+    z.string().trim()
+      .transform((value) => toEnDigits(value).replace(/^−/, '-'))
+      .pipe(z.string().regex(/^-?\d{1,19}$/, 'سقف بدهی باید عدد صحیح باشد.')),
+  ], { errorMap: () => ({ message: 'سقف بدهی باید عدد صحیح باشد.' }) })
+    .transform((value) => {
+      const amount = BigInt(value);
+      return amount < 0n ? -amount : amount;
+    })
+    // بیشترین مبلغ صحیح به تومان که در ستون BIGINT ریالی جا می‌شود.
+    .refine((amount) => amount <= 922_337_203_685_477_580n, 'مبلغ سقف بدهی خارج از محدودهٔ قابل ثبت است.')
+    .optional(),
+  stars: z.coerce.number().int().min(0).optional(),
 });
 
 // --- Tournaments -----------------------------------------------------------
@@ -339,7 +361,7 @@ export const storeProductSchema = z
     imageUrl: z.string().trim().max(500).optional().nullable(),
     category: z.enum(['RACKET', 'BALL', 'APPAREL', 'ACCESSORY', 'SERVICE']),
     pricePoints: z.coerce.number().int().min(0).max(1000000).optional().nullable(),
-    priceToman: z.coerce.number().int().min(0).max(1000000000).optional().nullable(),
+    priceToman: z.coerce.number().int().min(1, 'قیمت به تومان الزامی است.').max(1000000000),
     stock: z.coerce.number().int().min(0).max(100000),
     isActive: z.boolean().default(true),
     sortOrder: z.coerce.number().int().min(0).max(999).default(0),
@@ -349,14 +371,6 @@ export const storeProductSchema = z
     voucherPercent: z.coerce.number().int().min(1).max(100).optional().nullable(),
     voucherMaxToman: z.coerce.number().int().min(0).max(1000000000).optional().nullable(),
     voucherDays: z.coerce.number().int().min(1).max(365).optional().nullable(),
-  })
-  .refine((v) => (v.pricePoints ?? 0) > 0 || (v.priceToman ?? 0) > 0, {
-    message: 'حداقل یکی از قیمت امتیازی یا ریالی باید تعیین شود.',
-    path: ['pricePoints'],
-  })
-  .refine((v) => v.section !== 'POINT_SHOP' || (v.pricePoints ?? 0) > 0, {
-    message: 'کالای فروشگاه امتیازی باید قیمت امتیازی داشته باشد.',
-    path: ['pricePoints'],
   })
   .refine((v) => v.voucherKind !== 'PERCENT_DISCOUNT' || (v.voucherPercent ?? 0) > 0, {
     message: 'درصد تخفیف بن را تعیین کنید.',
@@ -422,3 +436,55 @@ export const articleSchema = z.object({
 // --- جنسیت ----------------------------------------------------------------
 
 export const genderSchema = z.enum(['MALE', 'FEMALE']).nullable().optional();
+
+const zLink = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => v === '' || (v.startsWith('/') && !v.startsWith('//')) || /^https?:\/\//i.test(v), {
+    message: 'لینک باید با / (صفحه‌ای از همین سایت) یا https:// شروع شود.',
+  })
+  .transform((v) => v || null)
+  .optional()
+  .nullable();
+
+export const adminNotifySchema = z.object({
+  title: z.string().trim().min(2, 'عنوان کوتاه است.').max(120),
+  body: z.string().trim().min(2, 'متن پیام کوتاه است.').max(1000),
+  /* یا برای یک نفر، یا برای همه‌ی بازیکنان فعال */
+  audience: z.enum(['USER', 'ALL_PLAYERS']),
+  userId: z.string().min(1).optional(),
+  actionUrl: zLink,
+  imageUrl: zLink,
+  /** ارسال در زمان مشخص (فقط همگانی) — خالی یعنی همین حالا */
+  scheduleAt: z.string().datetime({ offset: true }).optional().nullable(),
+});
+
+export const notificationRuleSchema = z
+  .object({
+    name: z.string().trim().min(2, 'نام قانون کوتاه است.').max(80),
+    trigger: z.enum(['BEFORE_BOOKING', 'AFTER_BOOKING', 'INACTIVE_PLAYER', 'LOW_WALLET', 'SCHEDULED']),
+    /** دقیقه برای رزرو، روز برای بازیکن غیرفعال */
+    offset: z.coerce.number().int().min(0).max(60 * 24 * 14).default(60),
+    thresholdToman: z.coerce.number().int().min(1).max(1_000_000_000).optional().nullable(),
+    runAt: z.string().datetime({ offset: true }).optional().nullable(),
+    title: z.string().trim().min(2, 'عنوان کوتاه است.').max(120),
+    body: z.string().trim().min(2, 'متن پیام کوتاه است.').max(1000),
+    actionUrl: zLink,
+    imageUrl: zLink,
+    isActive: z.boolean().default(true),
+  })
+  .superRefine((v, ctx) => {
+    if ((v.trigger === 'BEFORE_BOOKING' || v.trigger === 'AFTER_BOOKING') && (v.offset < 5 || v.offset > 60 * 24 * 7)) {
+      ctx.addIssue({ code: 'custom', path: ['offset'], message: 'زمان باید بین ۵ دقیقه تا ۷ روز باشد.' });
+    }
+    if (v.trigger === 'INACTIVE_PLAYER' && (v.offset < 1 || v.offset > 365)) {
+      ctx.addIssue({ code: 'custom', path: ['offset'], message: 'تعداد روز باید بین ۱ تا ۳۶۵ باشد.' });
+    }
+    if (v.trigger === 'LOW_WALLET' && !v.thresholdToman) {
+      ctx.addIssue({ code: 'custom', path: ['thresholdToman'], message: 'مبلغ حد کیف پول را وارد کنید.' });
+    }
+    if (v.trigger === 'SCHEDULED' && !v.runAt) {
+      ctx.addIssue({ code: 'custom', path: ['runAt'], message: 'زمان ارسال را انتخاب کنید.' });
+    }
+  });

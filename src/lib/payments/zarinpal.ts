@@ -8,28 +8,70 @@ import type {
 import { GATEWAY_TIMEOUT_MS, gatewayPost } from './http';
 
 /** درگاه زرین‌پال — REST API نسخه‌ی ۴ */
+export interface ZarinpalOptions {
+  merchantId?: string | null;
+  sandbox?: boolean;
+}
+
+/** کد پاسخ‌های verify که معنی‌شان «پرداخت انجام نشده» است، نه «خطای موقت» */
+export const ZARINPAL_NOT_PAID_CODES = new Set([-51, -54, -55]);
+
+/** پیام فارسی خطاهای رایج زرین‌پال */
+const ERROR_MESSAGES: Record<number, string> = {
+  [-9]: 'اطلاعات ارسالی به درگاه نامعتبر است.',
+  [-10]: 'آی‌پی سرور یا کد مرچنت در زرین‌پال تأیید نشده است.',
+  [-11]: 'درگاه زرین‌پال فعال نیست.',
+  [-12]: 'تلاش‌های زیاد در زمان کوتاه؛ کمی بعد دوباره تلاش کنید.',
+  [-15]: 'درگاه زرین‌پال به حالت تعلیق درآمده است.',
+  [-16]: 'سطح تأیید پذیرنده در زرین‌پال پایین‌تر از سطح نقره‌ای است.',
+  [-50]: 'مبلغ پرداخت‌شده با مبلغ تراکنش یکسان نیست.',
+  [-51]: 'پرداخت انجام نشد.',
+  [-52]: 'خطای غیرمنتظره در زرین‌پال؛ با پشتیبانی تماس بگیرید.',
+  [-53]: 'این پرداخت متعلق به این پذیرنده نیست.',
+  [-54]: 'شناسه‌ی پرداخت (Authority) نامعتبر است.',
+  [-55]: 'تراکنش در زرین‌پال یافت نشد.',
+};
+
+type ZpErrors = { code?: number; message?: string } | unknown[] | undefined;
+
+function errorCode(errors: ZpErrors): number | undefined {
+  return errors && !Array.isArray(errors) ? errors.code : undefined;
+}
+
+function errorText(errors: ZpErrors, fallback: string, data?: { message?: string }) {
+  const code = errorCode(errors);
+  if (code !== undefined && ERROR_MESSAGES[code]) return ERROR_MESSAGES[code];
+  const msg = errors && !Array.isArray(errors) ? errors.message : undefined;
+  return msg || data?.message || fallback;
+}
+
 export class ZarinpalGateway implements PaymentGateway {
   readonly id = 'zarinpal';
   readonly title = 'زرین‌پال';
 
+  constructor(private readonly options: ZarinpalOptions = {}) {}
+
   private get merchantId() {
-    const id = process.env.ZARINPAL_MERCHANT_ID;
-    if (!id) throw new Error('ZARINPAL_MERCHANT_ID تنظیم نشده است.');
+    const id = this.options.merchantId ?? process.env.ZARINPAL_MERCHANT_ID;
+    if (!id) throw new Error('کد مرچنت زرین‌پال تنظیم نشده است (پنل مدیر ← تنظیمات).');
     return id;
   }
 
   private get sandbox() {
-    return process.env.ZARINPAL_SANDBOX === 'true';
+    return this.options.sandbox ?? process.env.ZARINPAL_SANDBOX === 'true';
   }
 
   private get apiBase() {
+    /* فقط برای تست خودکار با شبیه‌ساز محلی؛ در تولید تنظیم نکنید */
+    const override = process.env.ZARINPAL_API_BASE;
+    if (override && process.env.NODE_ENV !== 'production') return override.replace(/\/$/, '');
     return this.sandbox ? 'https://sandbox.zarinpal.com' : 'https://payment.zarinpal.com';
   }
 
   async init(input: PaymentInitInput): Promise<PaymentInitResult> {
     const json = await gatewayPost<{
       data?: { code?: number; authority?: string; message?: string };
-      errors?: { code?: number; message?: string };
+      errors?: ZpErrors;
     }>(`${this.apiBase}/pg/v4/payment/request.json`, {
       gateway: 'zarinpal',
       timeoutMs: GATEWAY_TIMEOUT_MS.init,
@@ -45,8 +87,7 @@ export class ZarinpalGateway implements PaymentGateway {
 
     const authority = json.data?.authority;
     if (json.data?.code !== 100 || !authority) {
-      const msg = json.errors?.message || json.data?.message || 'خطا در ایجاد تراکنش زرین‌پال';
-      throw new Error(msg);
+      throw new Error(errorText(json.errors, 'خطا در ایجاد تراکنش زرین‌پال', json.data));
     }
 
     return {
@@ -63,7 +104,7 @@ export class ZarinpalGateway implements PaymentGateway {
 
     const json = await gatewayPost<{
       data?: { code?: number; ref_id?: number; card_pan?: string; message?: string };
-      errors?: { code?: number; message?: string };
+      errors?: ZpErrors;
     }>(`${this.apiBase}/pg/v4/payment/verify.json`, {
       gateway: 'zarinpal',
       timeoutMs: GATEWAY_TIMEOUT_MS.verify,
@@ -85,10 +126,12 @@ export class ZarinpalGateway implements PaymentGateway {
       };
     }
 
+    const code = errorCode(json.errors) ?? json.data?.code;
     return {
       success: false,
-      failureCode: String(json.errors?.code ?? json.data?.code ?? 'UNKNOWN'),
-      failureMessage: json.errors?.message || json.data?.message || 'تأیید پرداخت ناموفق بود.',
+      failureCode: String(code ?? 'UNKNOWN'),
+      failureMessage: errorText(json.errors, 'تأیید پرداخت ناموفق بود.', json.data),
+      definitive: code !== undefined && ZARINPAL_NOT_PAID_CODES.has(code),
       raw: json,
     };
   }

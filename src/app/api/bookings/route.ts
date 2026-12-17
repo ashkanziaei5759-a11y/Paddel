@@ -60,9 +60,10 @@ export async function POST(req: NextRequest) {
       source: 'PLAYER',
       voucherCode: input.voucherCode,
       payWithPoints: input.payWithPoints,
+      payWithStars: input.payWithStars,
     });
 
-    return ok({ id: booking.id, code: booking.code, totalPrice: booking.totalPrice }, { status: 201 });
+    return ok({ id: booking.id, code: booking.code, totalPrice: booking.totalPrice.toString() }, { status: 201 });
   } catch (error) {
     return handleApiError(error);
   }

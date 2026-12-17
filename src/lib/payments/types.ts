@@ -36,6 +36,11 @@ export interface PaymentVerifyResult {
   cardPan?: string;
   failureCode?: string;
   failureMessage?: string;
+  /**
+   * درگاه قطعاً اعلام کرده پرداختی انجام نشده (نه خطای موقت).
+   * فقط در این حالت پیگیری خودکار، تراکنش معلق را «ناموفق» می‌بندد.
+   */
+  definitive?: boolean;
   raw?: unknown;
 }
 

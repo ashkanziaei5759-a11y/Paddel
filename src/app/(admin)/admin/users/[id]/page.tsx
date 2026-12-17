@@ -6,11 +6,12 @@ import { AdminHeader } from '@/components/admin/AdminHeader';
 import { Avatar } from '@/components/ui/Avatar';
 import { LevelBadge } from '@/components/ui/LevelBadge';
 import { UserAdminPanel } from './UserAdminPanel';
-import { formatNumber, formatToman, maskPhone } from '@/lib/utils';
+import { formatNumber, formatToman } from '@/lib/utils';
 import { formatDateTime, toFaDigits } from '@/lib/datetime';
 import { BOOKING_STATUS_LABEL, POINTS_TX_LABEL, WALLET_TX_LABEL } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import { Dot } from '@/components/ui/Dot';
+import { DEFAULT_MAX_NEGATIVE_BALANCE_RIAL } from '@/lib/wallet';
 
 export const metadata: Metadata = { title: 'پروفایل کاربر' };
 export const dynamic = 'force-dynamic';
@@ -39,6 +40,7 @@ export default async function AdminUserDetail({ params }: { params: Promise<{ id
   });
 
   if (!user || !user.profile) notFound();
+  const maxNegativeBalance = user.wallet?.maxNegativeBalance ?? DEFAULT_MAX_NEGATIVE_BALANCE_RIAL;
 
   return (
     <>
@@ -78,10 +80,48 @@ export default async function AdminUserDetail({ params }: { params: Promise<{ id
             </div>
 
             <div className="relative mt-5 grid grid-cols-2 gap-3">
-              <Cell label="شماره موبایل" value={user.phone ? maskPhone(user.phone) : '—'} />
+              <div>
+                <p className="text-[10px] font-bold text-sky-light/60">شماره موبایل</p>
+                {user.phone ? (
+                  <a
+                    href={`tel:${user.phone}`}
+                    className="num mt-1 inline-block truncate text-xs font-black text-white hover:text-accent-300 hover:underline"
+                    dir="ltr"
+                    title="تماس تلفنی با کاربر"
+                  >
+                    {toFaDigits(user.phone)}
+                  </a>
+                ) : (
+                  <p className="num mt-1 truncate text-[11px] font-bold text-white/50">—</p>
+                )}
+              </div>
               <Cell label="وضعیت" value={user.status === 'ACTIVE' ? 'فعال' : 'غیرفعال'} />
-              <Cell label="امتیاز" value={formatNumber(user.profile.points)} />
-              <Cell label="کیف پول" value={formatToman(user.wallet?.balance ?? 0n)} />
+              <Cell label="امتیاز رنکینگ" value={formatNumber(user.profile.points)} />
+              <Cell label="موجودی ستاره" value={`${toFaDigits(user.profile.stars ?? 0)} ⭐`} />
+              <Cell
+                label="کیف پول"
+                value={
+                  (user.wallet?.balance ?? 0n) < 0n
+                    ? `${formatToman(user.wallet?.balance ?? 0n)} (بدهکار)`
+                    : formatToman(user.wallet?.balance ?? 0n)
+                }
+              />
+              <Cell
+                label="سقف بدهی مجاز"
+                value={
+                  maxNegativeBalance > 0n
+                    ? formatToman(maxNegativeBalance)
+                    : 'صفر (بدون اعتبار منفی)'
+                }
+              />
+              <Cell
+                label="درصد تخفیف"
+                value={
+                  (user.profile.discountPercent ?? 0) > 0
+                    ? `${toFaDigits(user.profile.discountPercent)}٪`
+                    : 'بدون تخفیف'
+                }
+              />
               <Cell label="نقش" value={user.role === 'ADMIN' ? 'مدیر' : 'بازیکن'} />
               <Cell label="عضویت" value={formatDateTime(user.createdAt, { withWeekday: false })} />
             </div>
@@ -96,6 +136,9 @@ export default async function AdminUserDetail({ params }: { params: Promise<{ id
             status={user.status}
             balance={(user.wallet?.balance ?? 0n).toString()}
             points={user.profile.points}
+            discountPercent={user.profile.discountPercent ?? 0}
+            stars={user.profile.stars ?? 0}
+            maxNegativeBalanceToman={(maxNegativeBalance / 10n).toString()}
           />
         </div>
 

@@ -1,17 +1,17 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { hashPassword } from '@/lib/auth/password';
-import { issueOtp } from '@/lib/otp';
+import { createSession } from '@/lib/auth/session';
 import { RATE_LIMITS, rateLimit } from '@/lib/rate-limit';
 import { AppError, clientIp, fail, handleApiError, ok } from '@/lib/api';
 import { signupStartSchema } from '@/lib/validation';
-import { toFaDigits } from '@/lib/datetime';
+import { notify } from '@/lib/notifications';
 
 export const runtime = 'nodejs';
 
 /**
- * گام یکِ ثبت‌نام: اعتبارسنجی، رزرو نام کاربری/شماره و ارسال کد تأیید.
- * حساب کاربری فقط پس از تأیید OTP ساخته می‌شود.
+ * ثبت‌نام مستقیم بدون نیاز به پیامک یا کد تأیید OTP.
+ * حساب کاربری، پروفایل و کیف پول بلافاصله ایجاد شده و نشست کاربر فعال می‌شود.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -32,37 +32,45 @@ export async function POST(req: NextRequest) {
     if (existingUsername) throw new AppError('این نام کاربری قبلاً انتخاب شده است.', 409);
     if (existingPhone) throw new AppError('این شماره موبایل قبلاً ثبت شده است.', 409);
 
-    const otpLimited = await rateLimit(
-      `otp:${input.phone}`,
-      RATE_LIMITS.OTP_REQUEST.limit,
-      RATE_LIMITS.OTP_REQUEST.window,
-    );
-    if (!otpLimited.allowed) {
-      return fail(
-        `درخواست کد بیش از حد مجاز است. ${toFaDigits(otpLimited.retryAfterSeconds)} ثانیه دیگر تلاش کنید.`,
-        429,
-      );
-    }
-
-    // رمز عبور پیش از تأیید OTP هش می‌شود تا هرگز به‌صورت خام ذخیره نشود
+    // رمز عبور ایمن هش می‌شود
     const passwordHash = await hashPassword(input.password);
 
-    const result = await issueOtp({
-      phone: input.phone,
-      purpose: 'SIGNUP',
-      payload: {
-        username: input.username,
-        passwordHash,
-        firstName: input.firstName,
-        lastName: input.lastName,
-      },
+    // ایجاد کاربر، پروفایل و کیف پول در یک تراکنش امن
+    const user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          username: input.username,
+          passwordHash,
+          phone: input.phone,
+          phoneVerifiedAt: new Date(),
+          role: 'PLAYER',
+          profile: {
+            create: { firstName: input.firstName, lastName: input.lastName },
+          },
+          wallet: { create: { maxNegativeBalance: 0n } },
+        },
+      });
+      return created;
+    });
+
+    // ورود خودکار بلافاصله پس از ثبت‌نام
+    await createSession(user.id, user.role, {
+      userAgent: req.headers.get('user-agent'),
+      ip,
+    });
+
+    await notify({
+      userId: user.id,
+      type: 'GENERAL',
+      title: 'به پرشین پدل خوش آمدید 🎾',
+      body: 'حساب شما ساخته شد. برای شروع، کیف پول خود را شارژ کنید و اولین زمین را رزرو کنید.',
+      actionUrl: '/booking',
     });
 
     return ok({
-      verificationId: result.verificationId,
-      expiresAt: result.expiresAt,
-      phone: input.phone,
-      devCode: result.devCode,
+      userId: user.id,
+      username: user.username,
+      role: user.role,
     });
   } catch (error) {
     return handleApiError(error);

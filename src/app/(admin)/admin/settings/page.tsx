@@ -4,10 +4,11 @@ import { AdminHeader } from '@/components/admin/AdminHeader';
 import { CancellationPolicyEditor } from './CancellationPolicyEditor';
 import { PointEconomyEditor } from './PointEconomyEditor';
 import { DEFAULT_CANCELLATION_POLICIES } from '@/lib/constants';
-import { availableGateways } from '@/lib/payments';
-import { availableSmsProviders } from '@/lib/sms';
+import { PaymentGatewayEditor } from './PaymentGatewayEditor';
+import { getPaymentConfig, maskMerchantId } from '@/lib/payments/config';
 import { APP_TIMEZONE } from '@/lib/datetime';
 import { getPointEconomy } from '@/lib/point-economy';
+import { appUrl } from '@/lib/app-url';
 
 export const metadata: Metadata = { title: 'تنظیمات باشگاه' };
 export const dynamic = 'force-dynamic';
@@ -35,8 +36,7 @@ export default async function AdminSettingsPage() {
 
   const economy = await getPointEconomy();
 
-  const activeGateway = (process.env.PAYMENT_PROVIDER || 'mock').toLowerCase();
-  const activeSms = (process.env.OTP_PROVIDER || 'console').toLowerCase();
+  const payment = await getPaymentConfig();
 
   return (
     <>
@@ -50,6 +50,14 @@ export default async function AdminSettingsPage() {
           maxConvertPerOperation={economy.maxConvertPerOperation}
         />
 
+        <PaymentGatewayEditor
+          provider={payment.provider}
+          maskedMerchantId={maskMerchantId(payment.zarinpalMerchantId)}
+          sandbox={payment.zarinpalSandbox}
+          source={payment.source}
+          callbackBase={appUrl() || null}
+        />
+
         <section className="card space-y-4 p-5">
           <div>
             <h2 className="text-sm font-extrabold text-brand-800">پیکربندی سرویس‌ها</h2>
@@ -59,36 +67,14 @@ export default async function AdminSettingsPage() {
             </p>
           </div>
 
-          <ConfigRow
-            label="درگاه پرداخت فعال"
-            value={availableGateways().find((g) => g.id === activeGateway)?.title ?? activeGateway}
-            env="PAYMENT_PROVIDER"
-            warn={activeGateway === 'mock'}
-            warnText="درگاه آزمایشی فعال است — پیش از راه‌اندازی واقعی حتماً یک درگاه معتبر تنظیم کنید."
-          />
-
-          <ConfigRow
-            label="سرویس پیامک فعال"
-            value={availableSmsProviders().find((s) => s.id === activeSms)?.title ?? activeSms}
-            env="OTP_PROVIDER"
-            warn={activeSms === 'console'}
-            warnText="کد تأیید فقط در کنسول سرور چاپ می‌شود و پیامکی ارسال نمی‌گردد."
-          />
-
           <ConfigRow label="منطقه‌ی زمانی باشگاه" value={APP_TIMEZONE} env="APP_TIMEZONE" />
 
           <ConfigRow
             label="نشانی عمومی اپلیکیشن"
-            value={process.env.NEXT_PUBLIC_APP_URL || '—'}
+            value={appUrl() || '—'}
             env="NEXT_PUBLIC_APP_URL"
-            warn={!process.env.NEXT_PUBLIC_APP_URL}
+            warn={!appUrl()}
             warnText="بدون این مقدار، بازگشت از درگاه پرداخت درست کار نمی‌کند."
-          />
-
-          <ConfigRow
-            label="اعتبار کد تأیید"
-            value={`${process.env.OTP_TTL_SECONDS || '120'} ثانیه`}
-            env="OTP_TTL_SECONDS"
           />
         </section>
       </div>

@@ -1,6 +1,6 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { toFaDigits } from './datetime';
+import { toEnDigits, toFaDigits } from './datetime';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -17,10 +17,24 @@ export function tomanToRial(toman: number): bigint {
   return BigInt(Math.round(toman) * RIAL_PER_TOMAN);
 }
 
+/** ورودی مبلغ شارژ با ارقام فارسی، عربی یا لاتین و جداکنندهٔ هزارگان. */
+export function parseWalletTopupAmount(value: number | string): number | null {
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? value : null;
+
+  const normalized = toEnDigits(value.trim());
+  if (!/^(?:\d+|\d{1,3}(?:[,٬]\d{3})+)$/.test(normalized)) return null;
+
+  const amount = Number(normalized.replace(/[,٬]/g, ''));
+  return Number.isSafeInteger(amount) ? amount : null;
+}
+
 /** «۱٬۲۵۰٬۰۰۰ تومان» */
 export function formatToman(rial: bigint | number, opts?: { withUnit?: boolean }): string {
-  const toman = rialToToman(rial);
-  const grouped = toFaDigits(Math.abs(toman).toLocaleString('en-US'));
+  const remainder = typeof rial === 'bigint' ? rial % 10n : 0n;
+  const toman = typeof rial === 'bigint'
+    ? rial / 10n + (remainder >= 5n ? 1n : remainder < -5n ? -1n : 0n)
+    : rialToToman(rial);
+  const grouped = toFaDigits(toman.toLocaleString('en-US').replace(/^-/, ''));
   const sign = toman < 0 ? '−' : '';
   return `${sign}${grouped}${opts?.withUnit === false ? '' : ' تومان'}`;
 }

@@ -1,11 +1,10 @@
 /* --------------------------------------------------------------------------
  * PERSIAN PADEL — Service Worker
- * راهبرد: Network-first برای صفحات و API، Cache-first برای دارایی‌های ثابت.
+ * صفحات از شبکه خوانده می‌شوند. کش فقط برای فایل‌های ثابت سالم است.
  * ------------------------------------------------------------------------ */
 
-const VERSION = 'pp-v2';
+const VERSION = 'pp-v9';
 const STATIC_CACHE = `${VERSION}-static`;
-const PAGE_CACHE = `${VERSION}-pages`;
 
 /* manifest دیگر فایل ثابت نیست — از پایگاه داده ساخته می‌شود و آیکونش از پنل
    عوض می‌شود، پس نباید در کش نصب بیفتد وگرنه آیکون قدیمی می‌ماند */
@@ -25,7 +24,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => !key.startsWith(VERSION)).map((key) => caches.delete(key))),
+        Promise.all(keys.filter((key) => /^pp-v\d+-/.test(key) && key !== STATIC_CACHE).map((key) => caches.delete(key))),
       )
       .then(() => self.clients.claim()),
   );
@@ -33,49 +32,32 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/payment/') ||
+      url.pathname === '/sw.js' || /^\/manifest\.(json|webmanifest)$/.test(url.pathname)) return;
 
-  // مسیرهای API و پرداخت هرگز کش نمی‌شوند — داده‌ی مالی باید تازه باشد
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/payment/')) return;
-
-  // دارایی‌های ثابت: ابتدا کش
-  if (
-    url.pathname.startsWith('/_next/static/') ||
-    url.pathname.startsWith('/icons/') ||
-    /\.(?:css|js|woff2?|png|jpg|jpeg|svg|webp|ico)$/.test(url.pathname)
-  ) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            const copy = response.clone();
-            caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy));
-            return response;
-          }),
-      ),
-    );
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request, { cache: 'no-store' })
+      .catch(async () => (await caches.match('/offline')) || Response.error()));
     return;
   }
 
-  // ناوبری صفحات: ابتدا شبکه، در نبود اینترنت از کش یا صفحه‌ی آفلاین
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(PAGE_CACHE).then((cache) => cache.put(request, copy));
-          return response;
-        })
-        .catch(() =>
-          caches.match(request).then((cached) => cached || caches.match('/offline')),
-        ),
-    );
-  }
+  const isStatic = url.pathname.startsWith('/_next/static/') ||
+    url.pathname.startsWith('/icons/') || url.pathname.startsWith('/fonts/') ||
+    /\.(?:woff2?|png|jpg|jpeg|svg|webp|ico)$/.test(url.pathname);
+  if (!isStatic) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(STATIC_CACHE).catch(() => null);
+    const cached = await cache?.match(request).catch(() => undefined);
+    if (cached) return cached;
+    const response = await fetch(request);
+    if (cache && response.status === 200 && !response.redirected) {
+      await cache.put(request, response.clone()).catch(() => undefined);
+    }
+    return response;
+  })());
 });
 
 /* آماده برای Push Notification در آینده */
@@ -110,5 +92,70 @@ self.addEventListener('notificationclick', (event) => {
       }
       return self.clients.openWindow(target);
     }),
+  );
+});
+
+/* ---------------- اعلان روی گوشی (Web Push) ---------------- */
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+
+  const title = data.title || 'باشگاه پدل';
+  const options = {
+    body: data.body || '',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    image: data.image || undefined,
+    dir: 'rtl',
+    lang: 'fa',
+    tag: data.tag || undefined,
+    renotify: Boolean(data.tag),
+    data: { url: data.url || '/notifications' },
+  };
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+/* لمس اعلان: اگر اپ باز است همان پنجره به صفحه‌ی مقصد می‌رود، وگرنه باز می‌شود */
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || '/notifications', self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          return client.focus().then((c) => (c && 'navigate' in c ? c.navigate(target) : undefined));
+        }
+      }
+      return self.clients.openWindow(target);
+    }),
+  );
+});
+
+/* مرورگر گاهی اشتراک را عوض می‌کند؛ اشتراک تازه را دوباره ثبت می‌کنیم */
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    fetch('/api/push')
+      .then((r) => r.json())
+      .then((json) =>
+        self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: json.data.publicKey,
+        }),
+      )
+      .then((sub) =>
+        fetch('/api/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(sub.toJSON()),
+        }),
+      )
+      .catch(() => undefined),
   );
 });

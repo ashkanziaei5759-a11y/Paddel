@@ -19,13 +19,21 @@ interface Props {
   /** تعداد روزهای قابل انتخاب از امروز به بعد */
   maxAdvanceDays?: number;
   todayKey: string;
+  /** آیا انتخاب روزهای گذشته مجاز است؟ (پیش‌فرض: false) */
+  allowPast?: boolean;
 }
 
 function keyOf(gy: number, gm: number, gd: number) {
   return `${gy}-${String(gm).padStart(2, '0')}-${String(gd).padStart(2, '0')}`;
 }
 
-export function JalaliCalendar({ value, onChange, maxAdvanceDays = 30, todayKey }: Props) {
+export function JalaliCalendar({
+  value,
+  onChange,
+  maxAdvanceDays = 30,
+  todayKey,
+  allowPast = false,
+}: Props) {
   const selected = useMemo(() => {
     const [gy, gm, gd] = value.split('-').map(Number);
     return toJalali(gy, gm, gd);
@@ -53,12 +61,12 @@ export function JalaliCalendar({ value, onChange, maxAdvanceDays = 30, todayKey 
     return cells;
   }, [view]);
 
-  const minKey = todayKey;
+  const minKey = allowPast ? '1300-01-01' : todayKey;
   const maxKey = useMemo(() => {
     const d = new Date(Date.UTC(today.g.gy, today.g.gm - 1, today.g.gd));
-    d.setUTCDate(d.getUTCDate() + maxAdvanceDays);
+    d.setUTCDate(d.getUTCDate() + (allowPast ? Math.max(maxAdvanceDays, 730) : maxAdvanceDays));
     return keyOf(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
-  }, [today, maxAdvanceDays]);
+  }, [today, maxAdvanceDays, allowPast]);
 
   function shiftMonth(delta: number) {
     setView((prev) => {

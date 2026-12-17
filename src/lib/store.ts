@@ -83,16 +83,28 @@ export async function purchase(input: PurchaseInput) {
         }
       }
 
-      const usePoints = input.method === 'POINTS';
-      if (usePoints && product.pricePoints == null) {
-        throw new AppError('این کالا با امتیاز قابل خرید نیست.', 409);
+      if (input.method === 'POINTS') {
+        throw new AppError('خرید با امتیاز در فروشگاه غیرفعال است.', 400);
       }
-      if (!usePoints && product.priceRial == null) {
+
+      const usePoints = false;
+      if (product.priceRial == null) {
         throw new AppError('این کالا با کیف پول قابل خرید نیست.', 409);
       }
 
       const totalPoints = usePoints ? product.pricePoints! * input.quantity : 0;
       const totalRial = usePoints ? 0n : product.priceRial! * BigInt(input.quantity);
+
+      /* اعمال تخفیف اختصاصی کاربر */
+      let payableRial = totalRial;
+      const userProfile = await tx.profile.findUnique({
+        where: { userId: input.userId },
+        select: { discountPercent: true },
+      });
+      if (userProfile?.discountPercent && userProfile.discountPercent > 0 && payableRial > 0n) {
+        const userDiscount = (payableRial * BigInt(userProfile.discountPercent)) / 100n;
+        payableRial = payableRial > userDiscount ? payableRial - userDiscount : 0n;
+      }
 
       const order = await tx.storeOrder.create({
         data: {
@@ -101,7 +113,7 @@ export async function purchase(input: PurchaseInput) {
           method: input.method,
           status: 'PENDING',
           totalPoints,
-          totalRial,
+          totalRial: payableRial,
           items: {
             create: {
               productId: product.id,
@@ -131,7 +143,7 @@ export async function purchase(input: PurchaseInput) {
       } else {
         await mutateWallet(tx, {
           userId: input.userId,
-          amount: -totalRial,
+          amount: -payableRial,
           type: 'STORE_PURCHASE',
           description: `خرید ${product.name} از فروشگاه`,
           referenceKey: `store:${order.id}:wallet`,
