@@ -59,24 +59,33 @@ jobs:
         run: |
           ssh -i ~/.ssh/id -o BatchMode=yes "$SUSER@$HOST" \
             "cd /var/www/persianpadel && tar czf - \
-              --exclude=./node_modules --exclude=./.next --exclude=./.git --exclude=./.github \
+              --exclude=./node_modules --exclude=./.next --exclude=./.next_static_archive --exclude=./.git --exclude=./.github \
               --exclude='./.env*' --exclude='*.env' --exclude='./ecosystem.config.*' --exclude=./deploy.sh \
               --exclude=./public/uploads --exclude=./uploads --exclude=./storage --exclude='./backup*' \
-              --exclude='*.sql' --exclude='*.dump' --exclude='*.gz' --exclude='*.tgz' --exclude='*.zip' \
+              --exclude='./*.sql' --exclude='./backups' --exclude='*.dump' --exclude='*.gz' --exclude='*.tgz' --exclude='*.zip' \
               --exclude='*.tar' --exclude='*.log' --exclude='*.pem' --exclude='*.key' ." > "$RUNNER_TEMP/snap.tgz"
           mkdir -p "$RUNNER_TEMP/snap"
           tar xzf "$RUNNER_TEMP/snap.tgz" -C "$RUNNER_TEMP/snap"
-          echo "== large files left out:"; find "$RUNNER_TEMP/snap" -type f -size +15M -print -delete
+          # فایل‌های خیلی بزرگ کپی نمی‌شوند؛ نسخه‌ی موجود در گیت دست‌نخورده می‌ماند
+          (cd "$RUNNER_TEMP/snap" && find . -type f -size +15M -printf '/%P\n') > "$RUNNER_TEMP/big.txt"
+          echo "== large files kept from git:"; cat "$RUNNER_TEMP/big.txt"
+          (cd "$RUNNER_TEMP/snap" && find . -type f -size +15M -delete)
+          echo "== .sql files outside prisma/migrations:"; find "$RUNNER_TEMP/snap" -name '*.sql' -not -path '*/prisma/migrations/*' -print -delete
 
       - name: Save to branch vps-snapshot
         run: |
           test -n "$HEAD_SHA"
           git config user.name "vps-snapshot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B vps-snapshot "$HEAD_SHA"
-          rsync -a --delete --exclude .git --exclude .github \
-            --exclude '.env*' --exclude '*.sql' --exclude '*.log' --exclude '*.zip' --exclude '*.tar' --exclude '*.gz' \
+          if git fetch origin vps-snapshot; then
+            git checkout -B vps-snapshot FETCH_HEAD
+          else
+            git checkout -B vps-snapshot "$HEAD_SHA"
+          fi
+          rsync -a --delete --exclude .git --exclude .github --exclude-from="$RUNNER_TEMP/big.txt" \
+            --exclude '.env*' --exclude '/.next_static_archive' --exclude '*.log' --exclude '*.zip' --exclude '*.tar' --exclude '*.gz' \
             "$RUNNER_TEMP/snap/" ./
+          rm -rf .next_static_archive
           git add -A
           git status --short | head -300
           # هیچ رمز یا کلیدی نباید به گیت‌هاب برود: فقط خطوطِ تازه بررسی می‌شوند
