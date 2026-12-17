@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
         id: true,
         username: true,
         phone: true,
-        wallet: { select: { balance: true } },
+        wallet: { select: { balance: true, maxNegativeBalance: true } },
         profile: { select: { firstName: true, lastName: true, avatarUrl: true, level: true } },
       },
     });
@@ -54,6 +54,7 @@ export async function GET(req: NextRequest) {
         avatarUrl: u.profile?.avatarUrl ?? null,
         level: u.profile?.level ?? null,
         balance: (u.wallet?.balance ?? 0n).toString(),
+        maxNegativeBalance: (u.wallet?.maxNegativeBalance ?? 0n).toString(),
       })),
     });
   } catch (error) {

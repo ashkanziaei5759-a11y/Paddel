@@ -13,7 +13,7 @@ export const dynamic = 'force-dynamic';
 export default async function MarketPage() {
   const user = await requirePage();
 
-  const [products, wallet, unread, openOrders] = await Promise.all([
+  const [products, wallet, unread, openOrders, profile] = await Promise.all([
     prisma.storeProduct.findMany({
       where: { isActive: true },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
@@ -21,6 +21,7 @@ export default async function MarketPage() {
     getWallet(user.id),
     unreadCount(user.id),
     prisma.storeOrder.count({ where: { userId: user.id, status: { in: ['PENDING', 'READY'] } } }),
+    prisma.profile.findUnique({ where: { userId: user.id }, select: { discountPercent: true } }),
   ]);
 
   const dto: ProductDto[] = products.map((p) => ({
@@ -40,7 +41,7 @@ export default async function MarketPage() {
 
   return (
     <>
-      <TopBar title="فروشگاه باشگاه" subtitle="خرید با امتیاز یا کیف پول" unread={unread} />
+      <TopBar title="فروشگاه باشگاه" subtitle="خرید تجهیزات و بن‌های باشگاه" unread={unread} />
       <div className="page-pad pt-2">
         {dto.length === 0 ? (
           <EmptyState
@@ -53,6 +54,8 @@ export default async function MarketPage() {
             products={dto}
             points={user.points}
             balance={wallet.balance.toString()}
+            maxNegativeBalance={(wallet.maxNegativeBalance ?? 0n).toString()}
+            discountPercent={profile?.discountPercent ?? 0}
             openOrders={openOrders}
           />
         )}

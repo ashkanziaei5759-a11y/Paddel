@@ -7,7 +7,12 @@ import { DeskBooking } from './DeskBooking';
 export const metadata: Metadata = { title: 'رزرو تلفنی' };
 export const dynamic = 'force-dynamic';
 
-export default async function DeskBookingPage() {
+export default async function DeskBookingPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ date?: string; courtId?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
   const user = await requireStaffPage();
   const isAdmin = user.role === 'ADMIN';
 
@@ -22,7 +27,12 @@ export default async function DeskBookingPage() {
         }
       />
       <div className="px-4 py-5 sm:px-6 lg:px-8">
-        <DeskBooking isAdmin={isAdmin} todayKey={dayKey(new Date())} />
+        <DeskBooking
+          isAdmin={isAdmin}
+          todayKey={dayKey(new Date())}
+          initialDate={sp.date}
+          initialCourtId={sp.courtId}
+        />
       </div>
     </>
   );

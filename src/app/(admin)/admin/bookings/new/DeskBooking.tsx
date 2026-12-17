@@ -15,6 +15,7 @@ interface Player {
   phone: string | null;
   name: string;
   balance: string;
+  maxNegativeBalance?: string;
 }
 
 interface Slot {
@@ -55,7 +56,17 @@ const noonOf = (key: string) => new Date(`${key}T12:00:00+03:30`);
  * ۱) بازیکن را با نام/موبایل پیدا کن  ۲) روز و سانس را انتخاب کن  ۳) ثبت.
  * کسر از کیف پول و جلوگیری از رزرو تکراری کاملاً سمت سرور انجام می‌شود.
  */
-export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey: string }) {
+export function DeskBooking({
+  isAdmin,
+  todayKey,
+  initialDate,
+  initialCourtId,
+}: {
+  isAdmin: boolean;
+  todayKey: string;
+  initialDate?: string;
+  initialCourtId?: string;
+}) {
   const toast = useToast();
 
   const [query, setQuery] = useState('');
@@ -72,13 +83,13 @@ export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey:
   const mode: Mode =
     who === 'club' ? 'CLUB' : pay === 'FREE' ? 'FREE' : pay === 'CARD' ? 'CARD_TO_CARD' : 'WALLET';
 
-  const [date, setDate] = useState(todayKey);
-  const [stripStart, setStripStart] = useState(todayKey);
+  const [date, setDate] = useState(initialDate || todayKey);
+  const [stripStart, setStripStart] = useState(initialDate || todayKey);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [courts, setCourts] = useState<CourtDay[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
 
-  const [courtId, setCourtId] = useState<string | null>(null);
+  const [courtId, setCourtId] = useState<string | null>(initialCourtId || null);
   const [selected, setSelected] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -113,19 +124,22 @@ export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey:
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || 'سانس‌ها بارگذاری نشد.');
       setCourts(json.data.courts);
+      if (initialCourtId && json.data.courts.some((c: CourtDay) => c.court.id === initialCourtId)) {
+        setCourtId((prev) => prev ?? initialCourtId);
+      }
     } catch (error) {
       toast.error((error as Error).message);
       setCourts([]);
     } finally {
       setLoadingSlots(false);
     }
-  }, [date, toast]);
+  }, [date, toast, initialCourtId]);
 
   useEffect(() => {
     setSelected([]);
-    setCourtId(null);
+    setCourtId((prev) => (prev === initialCourtId ? prev : null));
     void loadSlots();
-  }, [loadSlots]);
+  }, [loadSlots, initialCourtId]);
 
   const court = courts.find((c) => c.court.id === courtId) ?? null;
   const chosenSlots = useMemo(
@@ -135,7 +149,9 @@ export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey:
   const total = chosenSlots.reduce((sum, s) => sum + BigInt(s.price), 0n);
   const charge = mode === 'WALLET' ? total : 0n;
   const balance = player ? BigInt(player.balance) : 0n;
-  const insufficient = mode === 'WALLET' && player !== null && charge > balance;
+  const maxNegative = BigInt(player?.maxNegativeBalance || '0');
+  const availableFunds = balance + maxNegative;
+  const insufficient = mode === 'WALLET' && player !== null && charge > availableFunds;
 
   /* مبلغ کارت به کارت به‌طور پیش‌فرض همان مبلغ رزرو است، تا وقتی پذیرش خودش عوضش نکند */
   useEffect(() => {
@@ -314,6 +330,11 @@ export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey:
                 </p>
                 <p className="num mt-0.5 text-[11px] font-black text-brand-600">
                   موجودی کیف پول: {formatToman(balance)}
+                  {maxNegative > 0n && (
+                    <span className="mr-1 text-[10px] font-bold text-accent-700">
+                      (اعتبار در دسترس: {formatToman(availableFunds)})
+                    </span>
+                  )}
                 </p>
               </div>
               <button type="button" onClick={() => setPlayer(null)} className="btn-outline btn-sm" aria-label="تغییر بازیکن">
@@ -496,11 +517,19 @@ export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey:
               />
               <Row label="مبلغ" value={formatToman(total)} />
               {who === 'player' && player && mode === 'WALLET' && (
-                <Row
-                  label="کیف پول بعد از رزرو"
-                  value={formatToman(balance - charge)}
-                  danger={insufficient}
-                />
+                <>
+                  <Row
+                    label="کیف پول بعد از رزرو"
+                    value={formatToman(balance - charge)}
+                    danger={balance - charge < -maxNegative}
+                  />
+                  {maxNegative > 0n && (
+                    <Row
+                      label="کل اعتبار در دسترس"
+                      value={formatToman(availableFunds)}
+                    />
+                  )}
+                </>
               )}
             </div>
           )}
@@ -576,7 +605,7 @@ export function DeskBooking({ isAdmin, todayKey }: { isAdmin: boolean; todayKey:
 
           {insufficient && (
             <p className="rounded-2xl bg-danger/10 p-3 text-[11px] font-bold leading-6 text-danger">
-              موجودی کیف پول بازیکن کافی نیست. اول کیف پولش را شارژ کنید
+              موجودی و سقف اعتبار منفی بازیکن برای این رزرو کافی نیست. سقف بدهی او {formatToman(maxNegative)} است.
               {' یا کارت به کارت را بزنید'}
               {isAdmin ? ' یا گزینه‌ی رایگان را' : ''}.
             </p>

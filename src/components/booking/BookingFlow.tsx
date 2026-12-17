@@ -65,14 +65,19 @@ export function BookingFlow({
   todayKey,
   balance,
   maxAdvanceDays,
-  adminFree = false,
+  discountPercent = 0,
+  stars = 0,
+  maxNegativeBalance = '0',
+  tomanPerStar = 10_000,
 }: {
   courts: CourtDto[];
   todayKey: string;
   balance: string;
   maxAdvanceDays: number;
-  /** مدیر کل: کیف پول ندارد، رزروش رایگان و بدون محدودیت است */
-  adminFree?: boolean;
+  discountPercent?: number;
+  stars?: number;
+  maxNegativeBalance?: string;
+  tomanPerStar?: number;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -88,6 +93,7 @@ export function BookingFlow({
   const [vouchers, setVouchers] = useState<VoucherDto[]>([]);
   const [voucherCode, setVoucherCode] = useState('');
   const [payWithPoints, setPayWithPoints] = useState(false);
+  const [payWithStars, setPayWithStars] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -202,15 +208,22 @@ export function BookingFlow({
      عددی که کاربر می‌بیند با چیزی که واقعاً کسر می‌شود یکی باشد؛ ولی مرجعِ
      نهایی همچنان سرور است. */
   const chosenVoucher = vouchers.find((v) => v.code === voucherCode) ?? null;
-  const discount = (() => {
+  const voucherDiscount = (() => {
     if (!chosenVoucher || listTotal === 0n) return 0n;
     const raw = (listTotal * BigInt(chosenVoucher.percentOff)) / 100n;
     const cap = chosenVoucher.maxDiscountRial ? BigInt(chosenVoucher.maxDiscountRial) : null;
     const capped = cap !== null && raw > cap ? cap : raw;
     return capped > listTotal ? listTotal : capped;
   })();
-  const total = listTotal - discount;
-  const insufficient = !adminFree && total > BigInt(balance);
+  const afterVoucher = listTotal > voucherDiscount ? listTotal - voucherDiscount : 0n;
+  const userDiscount = discountPercent > 0 ? (afterVoucher * BigInt(discountPercent)) / 100n : 0n;
+  const total = afterVoucher > userDiscount ? afterVoucher - userDiscount : 0n;
+
+  const maxNegative = BigInt(maxNegativeBalance || '0');
+  const availableFunds = BigInt(balance) + maxNegative;
+  const starsNeeded = Math.ceil(Number(total / 10n) / (tomanPerStar || 10_000));
+  const canPayWithStars = stars >= starsNeeded && starsNeeded > 0;
+  const insufficient = !payWithStars && !payWithPoints && total > availableFunds;
 
   /* بن‌ها فقط وقتی لازم‌اند که کاربر به مرحله‌ی تأیید رسیده باشد */
   useEffect(() => {
@@ -231,7 +244,7 @@ export function BookingFlow({
     if (!courtId) return;
     setSubmitting(true);
     try {
-      const data = await apiFetch<{ id: string }>('/api/bookings', {
+      const data = await apiFetch<{ id: string; code: string }>('/api/bookings', {
         method: 'POST',
         timeoutMs: API_TIMEOUT.money,
         body: JSON.stringify({
@@ -239,10 +252,15 @@ export function BookingFlow({
           slots: orderedTimes,
           voucherCode: voucherCode || undefined,
           payWithPoints: payWithPoints || undefined,
+          payWithStars: payWithStars || undefined,
         }),
       });
 
-      toast.success('رزرو شما با موفقیت ثبت شد');
+      toast.success(
+        payWithStars
+          ? `رزرو با ستاره ثبت شد (${toFaDigits(starsNeeded)} ستاره کسر شد)`
+          : `رزرو با موفقیت ثبت شد (کد: ${data.code ?? ''})`,
+      );
       setConfirmOpen(false);
       router.push(`/bookings/${data.id}`);
       router.refresh();
@@ -408,7 +426,7 @@ export function BookingFlow({
                 <span className="h-2.5 w-2.5 rounded bg-card ring-1 ring-brand-100" /> آزاد
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded bg-primary" /> انتخاب شما
+                <span className="h-2.5 w-2.5 rounded bg-brand-700" /> انتخاب شما
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded bg-brand-100" /> رزرو شما
@@ -639,12 +657,51 @@ export function BookingFlow({
             </div>
           )}
 
+          {/* ---- پرداخت با ستاره ---- */}
+          <label
+            className={cn(
+              'flex cursor-pointer items-start gap-2.5 rounded-2xl p-3.5 border transition',
+              canPayWithStars
+                ? 'border-amber-400/40 bg-amber-500/10'
+                : 'border-brand-100 bg-surface-muted opacity-60',
+            )}
+          >
+            <input
+              type="checkbox"
+              checked={payWithStars}
+              onChange={(e) => {
+                setPayWithStars(e.target.checked);
+                if (e.target.checked) setPayWithPoints(false);
+              }}
+              disabled={!canPayWithStars}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-amber-500"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between">
+                <span className="block text-[11.5px] font-extrabold text-brand-800">
+                  پرداخت با ستاره ⭐
+                </span>
+                <span className="num text-[10.5px] font-black text-amber-600">
+                  {toFaDigits(stars)} ستاره موجود
+                </span>
+              </div>
+              <span className="mt-0.5 block text-[10px] font-semibold leading-5 text-brand-500">
+                {canPayWithStars
+                  ? `هزینه: ${toFaDigits(starsNeeded)} ستاره (ارزش هر ستاره: ${toFaDigits((tomanPerStar || 10_000).toLocaleString('en-US'))} تومان)`
+                  : `برای پرداخت به ${toFaDigits(starsNeeded)} ستاره نیاز دارید (موجودی: ${toFaDigits(stars)})`}
+              </span>
+            </div>
+          </label>
+
           {/* ---- پرداخت با امتیاز ---- */}
           <label className="flex cursor-pointer items-start gap-2.5 rounded-2xl bg-surface-muted p-3.5">
             <input
               type="checkbox"
               checked={payWithPoints}
-              onChange={(e) => setPayWithPoints(e.target.checked)}
+              onChange={(e) => {
+                setPayWithPoints(e.target.checked);
+                if (e.target.checked) setPayWithStars(false);
+              }}
               className="mt-0.5 h-4 w-4 shrink-0 accent-[rgb(var(--c-accent))]"
             />
             <span className="min-w-0">
@@ -657,17 +714,24 @@ export function BookingFlow({
             </span>
           </label>
 
-          {discount > 0n && (
+          {voucherDiscount > 0n && (
             <div className="flex items-center justify-between text-[11px] font-bold">
               <span className="text-brand-400">تخفیف بن</span>
-              <span className="num text-success">{formatToman(discount)}</span>
+              <span className="num text-success">{formatToman(voucherDiscount)}</span>
+            </div>
+          )}
+
+          {userDiscount > 0n && (
+            <div className="flex items-center justify-between text-[11px] font-bold">
+              <span className="text-brand-400">تخفیف ویژه شما ({toFaDigits(discountPercent)}٪)</span>
+              <span className="num text-success">{formatToman(userDiscount)}</span>
             </div>
           )}
 
           <div className="flex items-center justify-between">
             <span className="text-sm font-extrabold text-brand-800">مبلغ نهایی</span>
             <span className="flex items-baseline gap-2">
-              {discount > 0n && (
+              {(voucherDiscount > 0n || userDiscount > 0n) && (
                 <span className="num text-[11px] font-bold text-brand-300 line-through">
                   {formatToman(listTotal)}
                 </span>
@@ -676,23 +740,34 @@ export function BookingFlow({
             </span>
           </div>
 
-          {adminFree ? (
-            <div className="rounded-2xl bg-success/10 px-4 py-2.5 text-[11px] font-bold leading-6 text-success">
-              رزرو مدیر باشگاه — رایگان، بدون کسر از کیف پول.
-            </div>
-          ) : (
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span className="text-brand-400">موجودی کیف پول</span>
-              <span className={cn('num', insufficient ? 'text-danger' : 'text-success')}>
+          <div className="space-y-1 rounded-xl bg-surface-muted p-3 text-[11px]">
+            <div className="flex items-center justify-between font-bold">
+              <span className="text-brand-400">موجودی فعلی کیف پول</span>
+              <span className={cn('num', BigInt(balance) < 0n ? 'text-danger' : 'text-brand-700')}>
                 {formatToman(BigInt(balance))}
+                {BigInt(balance) < 0n && ' (بدهکار)'}
               </span>
             </div>
-          )}
+            {maxNegative > 0n && (
+              <div className="flex items-center justify-between text-[10.5px] font-semibold text-brand-400">
+                <span>سقف بدهی مجاز (اعتبار منفی)</span>
+                <span className="num font-bold text-brand-600">{formatToman(maxNegative)}</span>
+              </div>
+            )}
+            {maxNegative > 0n && (
+              <div className="flex items-center justify-between border-t border-brand-100/60 pt-1 text-[10.5px] font-bold text-brand-600">
+                <span>کل موجودی در دسترس جهت رزرو</span>
+                <span className="num font-extrabold text-success">{formatToman(availableFunds)}</span>
+              </div>
+            )}
+          </div>
 
           {insufficient && !payWithPoints && !voucherCode ? (
             <div className="space-y-3">
               <div className="rounded-2xl bg-danger/[.06] px-4 py-3 text-xs font-bold leading-6 text-danger">
-                موجودی کیف پول شما کافی نیست. ابتدا کیف پول خود را شارژ کنید.
+                {maxNegative > 0n
+                  ? 'موجودی و سقف اعتبار منفی مجاز شما برای این رزرو کافی نیست. لطفاً ابتدا کیف پول خود را شارژ کنید.'
+                  : 'موجودی کیف پول شما کافی نیست. ابتدا کیف پول خود را شارژ کنید.'}
               </div>
               <a href="/wallet" className="btn-accent btn-lg w-full">
                 شارژ کیف پول
@@ -705,14 +780,12 @@ export function BookingFlow({
               disabled={submitting}
               className="btn-accent btn-lg w-full"
             >
-              {submitting ? <Spinner /> : adminFree ? 'تأیید رزرو' : 'پرداخت و تأیید رزرو'}
+              {submitting ? <Spinner /> : 'پرداخت و تأیید رزرو'}
             </button>
           )}
 
           <p className="text-center text-[10px] leading-5 text-brand-300">
-            {adminFree
-              ? 'رزرو به نام مدیریت ثبت می‌شود و در فهرست رزروهای پنل دیده می‌شود.'
-              : total === 0n
+            {total === 0n
               ? 'این رزرو با بن شما رایگان می‌شود و مبلغی از کیف پول کسر نمی‌گردد. در صورت لغو، بن طبق قوانین باشگاه به شما بازمی‌گردد.'
               : payWithPoints
                 ? 'با تأیید رزرو، معادل امتیازیِ مبلغ نهایی از امتیازهای شما کم می‌شود. در صورت لغو، بازگشت طبق قوانین باشگاه انجام می‌گیرد.'

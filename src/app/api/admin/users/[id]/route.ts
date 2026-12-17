@@ -7,7 +7,6 @@ import { notify } from '@/lib/notifications';
 import { AppError, handleApiError, ok } from '@/lib/api';
 import { adminUpdateUserSchema } from '@/lib/validation';
 import { LEVEL_LABEL } from '@/lib/constants';
-import { deleteUserCompletely } from '@/lib/user-deletion';
 
 export const runtime = 'nodejs';
 
@@ -71,11 +70,24 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
                 ? { level: input.level, levelUpdatedAt: new Date(), levelUpdatedBy: admin.id }
                 : {}),
               ...(input.gender !== undefined ? { gender: input.gender } : {}),
+              ...(input.discountPercent !== undefined ? { discountPercent: input.discountPercent } : {}),
+              ...(input.stars !== undefined ? { stars: input.stars } : {}),
             },
           },
         },
-        include: { profile: true },
+        include: { profile: true, wallet: true },
       });
+
+      const limitRial = input.maxNegativeBalanceToman === undefined ? undefined : input.maxNegativeBalanceToman * 10n;
+      const limitChanged = limitRial !== undefined && limitRial !== user.wallet?.maxNegativeBalance;
+      let wallet = user.wallet;
+      if (limitChanged) {
+        wallet = await tx.wallet.upsert({
+          where: { userId: id },
+          update: { maxNegativeBalance: limitRial },
+          create: { userId: id, maxNegativeBalance: limitRial },
+        });
+      }
 
       await tx.auditLog.create({
         data: {
@@ -87,12 +99,18 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
             level: before.profile!.level,
             role: before.role,
             status: before.status,
+            ...(limitChanged ? { maxNegativeBalanceRial: user.wallet?.maxNegativeBalance.toString() ?? null } : {}),
           },
-          after: { level: user.profile!.level, role: user.role, status: user.status },
+          after: {
+            level: user.profile!.level,
+            role: user.role,
+            status: user.status,
+            ...(limitChanged ? { maxNegativeBalanceRial: wallet?.maxNegativeBalance.toString() ?? null } : {}),
+          },
         },
       });
 
-      return user;
+      return { ...user, wallet };
     });
 
     // تغییر رمز یا غیرفعال شدن → ابطال نشست‌ها
@@ -111,27 +129,6 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     }
 
     return ok({ user: updated });
-  } catch (error) {
-    return handleApiError(error);
-  }
-}
-
-/**
- * حذف کامل حساب کاربر — فقط مدیر کل.
- * برای جلوگیری از حذف اشتباهی، نام کاربری باید در بدنه‌ی درخواست تکرار شود.
- */
-export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
-  try {
-    const admin = await requireAdmin();
-    const { id } = await ctx.params;
-    const body = (await req.json().catch(() => ({}))) as { confirmUsername?: unknown };
-
-    const result = await deleteUserCompletely({
-      userId: id,
-      actorId: admin.id,
-      confirmUsername: typeof body.confirmUsername === 'string' ? body.confirmUsername : '',
-    });
-    return ok(result);
   } catch (error) {
     return handleApiError(error);
   }

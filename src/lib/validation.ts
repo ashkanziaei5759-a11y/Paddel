@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { normalizePhone } from './utils';
+import { normalizePhone, parseWalletTopupAmount } from './utils';
+import { MAX_WALLET_TOPUP_TOMAN, MIN_WALLET_TOPUP_TOMAN } from './constants';
 import { toEnDigits } from './datetime';
 import { isValidCardNumber, isValidIban, normalizeDigits, normalizeIban } from './bank';
 
@@ -34,6 +35,11 @@ export const zPersianName = z
   .min(2, 'حداقل ۲ کاراکتر وارد کنید.')
   .max(40, 'حداکثر ۴۰ کاراکتر مجاز است.');
 
+export const zOtpCode = z
+  .string({ required_error: 'کد تأیید الزامی است.' })
+  .transform((v) => toEnDigits(v).replace(/\D/g, ''))
+  .refine((v) => v.length >= 4 && v.length <= 8, { message: 'کد تأیید معتبر نیست.' });
+
 export const zLevel = z.enum(LEVELS, { errorMap: () => ({ message: 'سطح انتخابی معتبر نیست.' }) });
 
 /** مبلغ به تومان از سمت کاربر دریافت و به ریال تبدیل می‌شود */
@@ -44,23 +50,29 @@ export const zTomanAmount = z
 
 // --- Auth ------------------------------------------------------------------
 
-export const signupSchema = z.object({
+export const signupStartSchema = z.object({
   username: zUsername,
   password: zPassword,
   firstName: zPersianName,
   lastName: zPersianName,
-  /** اختیاری و بدون تأیید پیامکی؛ خالی یعنی ثبت نشود */
-  phone: z
-    .string()
-    .optional()
-    .transform((v) => (v && v.trim() ? v : undefined))
-    .pipe(zPhone.optional()),
+  phone: zPhone,
+});
+
+export const signupVerifySchema = z.object({
+  verificationId: z.string().min(1, 'شناسه‌ی تأیید نامعتبر است.'),
+  code: zOtpCode,
 });
 
 export const loginSchema = z.object({
   username: z.string().trim().min(1, 'نام کاربری را وارد کنید.').transform((v) => v.toLowerCase()),
   password: z.string().min(1, 'رمز عبور را وارد کنید.'),
 });
+
+export const resendOtpSchema = z.object({
+  verificationId: z.string().min(1),
+});
+
+export const changePhoneStartSchema = z.object({ phone: zPhone });
 
 // --- Profile ---------------------------------------------------------------
 
@@ -95,6 +107,8 @@ export const createBookingSchema = z.object({
   voucherCode: z.string().trim().min(3).max(40).optional(),
   /** باقی‌مانده‌ی هزینه با امتیاز پرداخت شود، نه کیف پول */
   payWithPoints: z.boolean().optional(),
+  /** پرداخت هزینه با ستاره */
+  payWithStars: z.boolean().optional(),
 });
 
 export const cancelBookingSchema = z.object({
@@ -104,7 +118,11 @@ export const cancelBookingSchema = z.object({
 // --- Wallet / Payments -----------------------------------------------------
 
 export const topupSchema = z.object({
-  amountToman: zTomanAmount,
+  amountToman: z.union([z.number(), z.string()])
+    .transform(parseWalletTopupAmount)
+    .pipe(z.number({ invalid_type_error: 'مبلغ شارژ را به تومان و به‌صورت عدد صحیح وارد کنید.' })
+      .min(MIN_WALLET_TOPUP_TOMAN, 'حداقل مبلغ شارژ ۱۰ هزار تومان است.')
+      .max(MAX_WALLET_TOPUP_TOMAN, 'حداکثر مبلغ شارژ ۱۰۰ میلیون تومان است.')),
   provider: z.string().trim().optional(),
 });
 
@@ -131,13 +149,12 @@ export const courtSchema = z.object({
   basePriceToman: zTomanAmount,
   slotDurationMinutes: z.coerce.number().int().min(15).max(240),
   openingMinute: z.coerce.number().int().min(0).max(1440),
-  /** بیش از ۱۴۴۰ یعنی بعد از نیمه‌شب (تا ۶ بامداد روز بعد) */
-  closingMinute: z.coerce.number().int().min(0).max(1440 + 360),
+  closingMinute: z.coerce.number().int().min(0).max(1440),
   maxConsecutiveSlots: z.coerce.number().int().min(1).max(12),
   minLeadTimeMinutes: z.coerce.number().int().min(0).max(1440),
   advanceBookingDays: z.coerce.number().int().min(1).max(180),
   sortOrder: z.coerce.number().int().min(0).max(999).optional(),
-}).refine((v) => v.closingMinute > v.openingMinute && v.closingMinute - v.openingMinute <= 1440, {
+}).refine((v) => v.closingMinute > v.openingMinute, {
   message: 'ساعت پایان باید بعد از ساعت شروع باشد.',
   path: ['closingMinute'],
 });
@@ -166,6 +183,21 @@ export const adminUpdateUserSchema = z.object({
   status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
   phone: zPhone.optional(),
   resetPassword: zPassword.optional(),
+  discountPercent: z.coerce.number().int().min(0, 'درصد تخفیف حداقل ۰ است.').max(100, 'درصد تخفیف حداکثر ۱۰۰ است.').optional(),
+  maxNegativeBalanceToman: z.union([
+    z.number().int().safe(),
+    z.string().trim()
+      .transform((value) => toEnDigits(value).replace(/^−/, '-'))
+      .pipe(z.string().regex(/^-?\d{1,19}$/, 'سقف بدهی باید عدد صحیح باشد.')),
+  ], { errorMap: () => ({ message: 'سقف بدهی باید عدد صحیح باشد.' }) })
+    .transform((value) => {
+      const amount = BigInt(value);
+      return amount < 0n ? -amount : amount;
+    })
+    // بیشترین مبلغ صحیح به تومان که در ستون BIGINT ریالی جا می‌شود.
+    .refine((amount) => amount <= 922_337_203_685_477_580n, 'مبلغ سقف بدهی خارج از محدودهٔ قابل ثبت است.')
+    .optional(),
+  stars: z.coerce.number().int().min(0).optional(),
 });
 
 // --- Tournaments -----------------------------------------------------------
@@ -329,7 +361,7 @@ export const storeProductSchema = z
     imageUrl: z.string().trim().max(500).optional().nullable(),
     category: z.enum(['RACKET', 'BALL', 'APPAREL', 'ACCESSORY', 'SERVICE']),
     pricePoints: z.coerce.number().int().min(0).max(1000000).optional().nullable(),
-    priceToman: z.coerce.number().int().min(0).max(1000000000).optional().nullable(),
+    priceToman: z.coerce.number().int().min(1, 'قیمت به تومان الزامی است.').max(1000000000),
     stock: z.coerce.number().int().min(0).max(100000),
     isActive: z.boolean().default(true),
     sortOrder: z.coerce.number().int().min(0).max(999).default(0),
@@ -339,14 +371,6 @@ export const storeProductSchema = z
     voucherPercent: z.coerce.number().int().min(1).max(100).optional().nullable(),
     voucherMaxToman: z.coerce.number().int().min(0).max(1000000000).optional().nullable(),
     voucherDays: z.coerce.number().int().min(1).max(365).optional().nullable(),
-  })
-  .refine((v) => (v.pricePoints ?? 0) > 0 || (v.priceToman ?? 0) > 0, {
-    message: 'حداقل یکی از قیمت امتیازی یا ریالی باید تعیین شود.',
-    path: ['pricePoints'],
-  })
-  .refine((v) => v.section !== 'POINT_SHOP' || (v.pricePoints ?? 0) > 0, {
-    message: 'کالای فروشگاه امتیازی باید قیمت امتیازی داشته باشد.',
-    path: ['pricePoints'],
   })
   .refine((v) => v.voucherKind !== 'PERCENT_DISCOUNT' || (v.voucherPercent ?? 0) > 0, {
     message: 'درصد تخفیف بن را تعیین کنید.',
@@ -359,18 +383,7 @@ export const bannerSchema = z.object({
   title: z.string().trim().min(1, 'عنوان بنر الزامی است.').max(80),
   subtitle: z.string().trim().max(160).optional().nullable(),
   imageUrl: z.string().trim().min(1, 'نشانی تصویر الزامی است.').max(500),
-  /* فقط مسیر داخلی (/booking) یا نشانی http(s). بدون این، «javascript:...» در
-     href بنر صفحه‌ی اصلیِ همه‌ی بازیکن‌ها اجرا می‌شد؛ «//» هم کاربر را بی‌صدا به
-     دامنه‌ی دیگری می‌برد. */
-  linkUrl: z
-    .string()
-    .trim()
-    .max(500)
-    .refine((v) => v === '' || (v.startsWith('/') && !v.startsWith('//')) || /^https?:\/\//i.test(v), {
-      message: 'لینک باید با / (صفحه‌ای از همین سایت) یا https:// شروع شود.',
-    })
-    .optional()
-    .nullable(),
+  linkUrl: z.string().trim().max(500).optional().nullable(),
   sortOrder: z.coerce.number().int().min(0).max(999).default(0),
   isActive: z.boolean().default(true),
   startsAt: z.string().datetime({ offset: true }).optional().nullable(),
@@ -424,9 +437,6 @@ export const articleSchema = z.object({
 
 export const genderSchema = z.enum(['MALE', 'FEMALE']).nullable().optional();
 
-/* ---------------- اعلان‌ها ---------------- */
-
-/** لینک داخل سایت (/…) یا آدرس کامل http(s) — خالی یعنی بدون لینک */
 const zLink = z
   .string()
   .trim()

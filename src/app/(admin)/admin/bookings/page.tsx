@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { BookingStatus, type Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { requireStaffPage } from '@/lib/auth/rbac';
-import { PhoneCall } from 'lucide-react';
+import { CalendarCheck, PhoneCall } from 'lucide-react';
 import { AdminHeader } from '@/components/admin/AdminHeader';
 import { AdminBookingRow } from './AdminBookingRow';
 import { BookingFilters } from './BookingFilters';
@@ -13,14 +14,16 @@ import { bookingCustomerName } from '@/lib/booking-customer';
 export const metadata: Metadata = { title: 'مدیریت رزروها' };
 export const dynamic = 'force-dynamic';
 
+const PAGE_SIZE = 50;
+
 export default async function AdminBookingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ date?: string; courtId?: string; status?: string; scope?: string }>;
+  searchParams: Promise<{ date?: string; courtId?: string; status?: string; scope?: string; page?: string }>;
 }) {
   const [sp, viewer] = await Promise.all([searchParams, requireStaffPage()]);
   const isAdmin = viewer.role === 'ADMIN';
-  const scope = sp.scope ?? 'upcoming';
+  const scope = sp.scope === 'upcoming' || sp.scope === 'past' ? sp.scope : 'all';
   const now = new Date();
 
   let dateFilter: { gte?: Date; lt?: Date } = {};
@@ -34,44 +37,56 @@ export default async function AdminBookingsPage({
     dateFilter = { lt: now };
   }
 
-  const [bookings, courts, totals] = await Promise.all([
-    prisma.booking.findMany({
-      where: {
-        ...(Object.keys(dateFilter).length ? { startsAt: dateFilter } : {}),
-        ...(sp.courtId ? { courtId: sp.courtId } : {}),
-        ...(sp.status ? { status: sp.status as never } : {}),
-      },
-      orderBy: { startsAt: scope === 'past' ? 'desc' : 'asc' },
-      take: 150,
-      include: {
-        court: { select: { name: true } },
-        user: { include: { profile: true } },
-        createdBy: { select: { username: true, profile: { select: { firstName: true, lastName: true } } } },
-        cancellation: true,
-      },
-    }),
+  const status = Object.values(BookingStatus).find((value) => value === sp.status);
+  const where: Prisma.BookingWhereInput = {
+    ...(Object.keys(dateFilter).length ? { startsAt: dateFilter } : {}),
+    courtId: sp.courtId || undefined,
+    status,
+  };
+
+  const [count, courts, totals] = await Promise.all([
+    prisma.booking.count({ where }),
     prisma.court.findMany({ orderBy: { sortOrder: 'asc' }, select: { id: true, name: true } }),
     prisma.booking.aggregate({
-      where: {
-        ...(Object.keys(dateFilter).length ? { startsAt: dateFilter } : {}),
-        ...(sp.courtId ? { courtId: sp.courtId } : {}),
-        status: { not: 'CANCELLED' },
-      },
+      where: { ...where, status: { equals: status, not: BookingStatus.CANCELLED } },
       _sum: { totalPrice: true },
-      _count: true,
     }),
   ]);
+
+  const pageCount = Math.max(1, Math.ceil(count / PAGE_SIZE));
+  const requestedPage = Number(sp.page);
+  const page = Number.isSafeInteger(requestedPage) ? Math.min(pageCount, Math.max(1, requestedPage)) : 1;
+  const bookings = await prisma.booking.findMany({
+    where,
+    orderBy: [{ startsAt: sp.date || scope === 'upcoming' ? 'asc' : 'desc' }, { id: 'asc' }],
+    skip: (page - 1) * PAGE_SIZE,
+    take: PAGE_SIZE,
+    include: {
+      court: { select: { name: true } },
+      user: { include: { profile: true } },
+      createdBy: { select: { username: true, profile: { select: { firstName: true, lastName: true } } } },
+      cancellation: true,
+    },
+  });
 
   return (
     <>
       <AdminHeader
         title="مدیریت رزروها"
-        subtitle={`${iso(toFaDigits(bookings.length))} رزرو · ${iso(`مجموع ${formatToman(totals._sum.totalPrice ?? 0n)}`)}`}
+        subtitle={`${iso(toFaDigits(count))} رزرو · ${iso(`مجموع ${formatToman(totals._sum.totalPrice ?? 0n)}`)}`}
         action={
-          <Link href="/admin/bookings/new" className="btn-primary btn-sm">
-            <PhoneCall className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
-            رزرو تلفنی
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <Link href="/admin/calendar" className="btn-outline btn-sm">
+                <CalendarCheck className="h-4 w-4" aria-hidden="true" />
+                تقویم رزروها
+              </Link>
+            )}
+            <Link href="/admin/bookings/new" className="btn-primary btn-sm">
+              <PhoneCall className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+              رزرو تلفنی
+            </Link>
+          </div>
         }
       />
 
@@ -120,6 +135,26 @@ export default async function AdminBookingsPage({
               />
             ))}
           </div>
+        )}
+
+        {pageCount > 1 && (
+          <nav aria-label="صفحه‌بندی لیست رزروها" className="flex items-center justify-between gap-3">
+            <p className="text-xs font-bold text-brand-500">
+              صفحهٔ {toFaDigits(page)} از {toFaDigits(pageCount)}
+            </p>
+            <div className="flex items-center gap-2">
+              {page > 1 && (
+                <Link href={{ pathname: '/admin/bookings', query: { ...sp, page: page - 1 } }} className="btn-outline btn-sm">
+                  صفحهٔ قبل
+                </Link>
+              )}
+              {page < pageCount && (
+                <Link href={{ pathname: '/admin/bookings', query: { ...sp, page: page + 1 } }} className="btn-outline btn-sm">
+                  صفحهٔ بعد
+                </Link>
+              )}
+            </div>
+          </nav>
         )}
 
         {isAdmin && (

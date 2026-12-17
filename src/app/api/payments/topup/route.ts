@@ -6,13 +6,9 @@ import { RATE_LIMITS, rateLimit } from '@/lib/rate-limit';
 import { AppError, fail, handleApiError, ok } from '@/lib/api';
 import { topupSchema } from '@/lib/validation';
 import { tomanToRial } from '@/lib/utils';
-import { toFaDigits } from '@/lib/datetime';
 import { appUrl } from '@/lib/app-url';
 
 export const runtime = 'nodejs';
-
-const MIN_TOMAN = 10_000;
-const MAX_TOMAN = 100_000_000;
 
 /**
  * آغاز شارژ کیف پول.
@@ -32,15 +28,6 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const input = topupSchema.parse(body);
-
-    if (input.amountToman < MIN_TOMAN) {
-      throw new AppError(
-        `حداقل مبلغ شارژ ${toFaDigits(MIN_TOMAN.toLocaleString('en-US'))} تومان است.`,
-      );
-    }
-    if (input.amountToman > MAX_TOMAN) {
-      throw new AppError('مبلغ وارد شده بیش از حد مجاز است.');
-    }
 
     const amountRial = tomanToRial(input.amountToman);
     /* کاربر نمی‌تواند درگاه دلخواه (مثلاً درگاه آزمایشی) را انتخاب کند؛
