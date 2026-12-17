@@ -368,6 +368,7 @@ model User {
   bankAccount        BankAccount?
   pushSubscriptions  PushSubscription[]
   bookingsCreated    Booking[]                @relation("BookingCreator")
+  starTxs            StarTransaction[]
 
   @@index([role])
   @@index([status])
@@ -395,6 +396,12 @@ model Profile {
 
   /// موجودی امتیاز (کش‌شده — منبع حقیقت: PointsTransaction)
   points Int @default(0)
+
+  /// درصد تخفیف اختصاصی کاربر برای رزرو و خرید (۰ تا ۱۰۰)
+  discountPercent Int @default(0)
+
+  /// موجودی ستاره‌های پاداش کاربر
+  stars Int @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -468,6 +475,8 @@ model Wallet {
 
   /// موجودی به ریال — همیشه سمت سرور و درون تراکنش اتمیک تغییر می‌کند
   balance BigInt @default(0)
+  /// سقف بدهی مجاز این کاربر به ریال. پیش‌فرض صفر است.
+  maxNegativeBalance BigInt @default(0)
   /// نسخه برای کنترل همروندی خوش‌بینانه
   version Int    @default(0)
 
@@ -695,6 +704,7 @@ enum BookingPaymentMethod {
   POINTS
   CARD_TO_CARD
   FREE
+  STARS
 }
 
 model Booking {
@@ -1706,3 +1716,34 @@ model NotificationRuleDelivery {
   @@index([createdAt])
   @@map("notification_rule_deliveries")
 }
+
+// ===========================================================================
+// STARS & REWARDS SYSTEM
+// ===========================================================================
+
+enum StarTxType {
+  BOOKING_REWARD
+  BOOKING_PAYMENT
+  CONVERT_TO_WALLET
+  ADMIN_ADJUST
+  STORE_REWARD
+  STORE_PURCHASE
+}
+
+model StarTransaction {
+  id            String     @id @default(cuid())
+  userId        String
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          StarTxType
+  amount        Int
+  balanceBefore Int
+  balanceAfter  Int
+  description   String?
+  referenceKey  String?    @unique
+  performedById String?
+  createdAt     DateTime   @default(now())
+
+  @@index([userId, createdAt])
+  @@map("star_transactions")
+}
+

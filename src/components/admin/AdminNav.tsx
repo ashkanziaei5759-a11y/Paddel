@@ -3,15 +3,16 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef } from 'react';
-import { ArrowLeftRight, BellRing, PhoneCall, ShieldCheck, CalendarDays, ChartColumn, ImagePlay, Images, LandPlot, LayoutDashboard, Newspaper, Palette, Settings, ShoppingBag, TrendingUp, Trophy, Users, type LucideIcon } from 'lucide-react';
+import { ArrowLeftRight, BellRing, PhoneCall, ShieldCheck, CalendarCheck, CalendarDays, ChartColumn, ImagePlay, Images, LandPlot, LayoutDashboard, Newspaper, Palette, Settings, ShoppingBag, TrendingUp, Trophy, Users, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 type NavItem = { href: string; label: string; Icon: LucideIcon; exact?: boolean };
 
 const ITEMS: NavItem[] = [
   { href: '/admin', label: 'داشبورد', Icon: LayoutDashboard, exact: true },
+  { href: '/admin/calendar', label: 'تقویم رزروها', Icon: CalendarCheck },
+  { href: '/admin/bookings', label: 'لیست رزروها', Icon: CalendarDays, exact: true },
   { href: '/admin/bookings/new', label: 'رزرو تلفنی', Icon: PhoneCall },
-  { href: '/admin/bookings', label: 'رزروها', Icon: CalendarDays, exact: true },
   { href: '/admin/users', label: 'کاربران', Icon: Users },
   { href: '/admin/staff', label: 'ادمین‌ها', Icon: ShieldCheck },
   { href: '/admin/courts', label: 'زمین‌ها', Icon: LandPlot },

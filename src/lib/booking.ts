@@ -4,6 +4,7 @@ import { prisma } from './db';
 import { AppError } from './api';
 import { mutateWallet } from './wallet';
 import { mutatePoints } from './points';
+import { getStarEconomy, mutateStars } from './stars';
 import {
   assertVoucherHourAllowed,
   getPointEconomy,
@@ -158,6 +159,8 @@ export interface CreateBookingInput {
   voucherCode?: string;
   /** باقی‌مانده‌ی هزینه به‌جای کیف پول، با امتیاز پرداخت شود */
   payWithPoints?: boolean;
+  /** پرداخت هزینه رزرو با ستاره */
+  payWithStars?: boolean;
 }
 
 /**
@@ -269,9 +272,11 @@ export async function createBooking(input: CreateBookingInput) {
             ? 'FREE'
             : input.cardToCard
               ? 'CARD_TO_CARD'
-              : input.payWithPoints
-                ? 'POINTS'
-                : 'WALLET',
+              : input.payWithStars
+                ? 'STARS'
+                : input.payWithPoints
+                  ? 'POINTS'
+                  : 'WALLET',
           cardAmount: input.cardToCard?.amount ?? null,
           cardReceipt: input.cardToCard?.receipt ?? null,
           courtId: court.id,
@@ -323,20 +328,9 @@ export async function createBooking(input: CreateBookingInput) {
          ترتیب مهم است: اول بن تخفیف را کم می‌کنیم، بعد باقی‌مانده را از
          امتیاز یا کیف پول برمی‌داریم. هر سه در همین تراکنش‌اند، پس حالتی
          که بن سوخته ولی پول کم نشده (یا برعکس) پیش نمی‌آید. */
-      /* کارت به کارت بیرون از سامانه تسویه شده است؛ اینجا فقط ثبت می‌شود.
-         بازیکنِ دارای حساب پاداش وفاداری‌اش را مثل پرداخت عادی می‌گیرد. */
+      /* کارت به کارت بیرون از سامانه تسویه شده است؛ اینجا فقط ثبت می‌شود. */
       if (input.cardToCard) {
-        const reward = rialToPoints(input.cardToCard.amount, economy.rialPerRewardPoint);
-        if (input.userId && reward > 0) {
-          await mutatePoints(tx, {
-            userId: input.userId,
-            amount: reward,
-            type: 'BOOKING_REWARD',
-            description: `پاداش رزرو ${court.name}`,
-            referenceKey: `booking:${created.id}:reward`,
-            metadata: { bookingId: created.id, paidRial: input.cardToCard.amount.toString() },
-          });
-        }
+        /* طبق تنظیمات مدیریت: برای رزرو زمین امتیازی ثبت نمی‌شود */
         return tx.booking.findUniqueOrThrow({ where: { id: created.id } });
       }
 
@@ -373,8 +367,41 @@ export async function createBooking(input: CreateBookingInput) {
         });
       }
 
+      /* ---- درصد تخفیف اختصاصی کاربر ---- */
+      if (!input.skipPayment && payable > 0n && payerId) {
+        const userProfile = await tx.profile.findUnique({
+          where: { userId: payerId },
+          select: { discountPercent: true },
+        });
+        if (userProfile?.discountPercent && userProfile.discountPercent > 0) {
+          const discountRial = (payable * BigInt(userProfile.discountPercent)) / 100n;
+          payable = payable > discountRial ? payable - discountRial : 0n;
+          await tx.booking.update({
+            where: { id: created.id },
+            data: { totalPrice: payable },
+          });
+        }
+      }
+
       if (payable > 0n && payerId) {
-        if (input.payWithPoints) {
+        if (input.payWithStars) {
+          const starEconomy = await getStarEconomy();
+          const starsNeeded = Math.ceil(Number(payable / 10n) / starEconomy.tomanPerStar);
+          await mutateStars(tx, {
+            userId: payerId,
+            amount: -starsNeeded,
+            type: 'BOOKING_PAYMENT',
+            description: `پرداخت هزینه رزرو ${court.name} با ستاره (${starsNeeded} ستاره)`,
+            referenceKey: `booking:${created.id}:stars`,
+            performedById: input.performedBy,
+          });
+          /* هزینه از ستاره پرداخت شد، مبلغ ریالی صفر می‌شود */
+          await tx.booking.update({
+            where: { id: created.id },
+            data: { totalPrice: 0n, paymentMethod: 'STARS' },
+          });
+          payable = 0n;
+        } else if (input.payWithPoints) {
           const cost = rialToPoints(payable, economy.rialPerPoint);
           await mutatePoints(tx, {
             userId: payerId,
@@ -397,22 +424,22 @@ export async function createBooking(input: CreateBookingInput) {
             bookingId: created.id,
             performedBy: input.performedBy,
           });
+        }
+      }
 
-          /* ---- پاداش وفاداری ----
-             فقط روی پولِ واقعاً پرداخت‌شده. اگر بابت رزروی که با امتیاز یا
-             با بن انجام شده هم امتیاز می‌دادیم، یک چرخه‌ی بی‌پایان درست
-             می‌شد: امتیاز → رزرو رایگان → امتیاز بیشتر. */
-          const reward = rialToPoints(payable, economy.rialPerRewardPoint);
-          if (reward > 0) {
-            await mutatePoints(tx, {
-              userId: payerId,
-              amount: reward,
-              type: 'BOOKING_REWARD',
-              description: `پاداش رزرو ${court.name}`,
-              referenceKey: `booking:${created.id}:reward`,
-              metadata: { bookingId: created.id, paidRial: payable.toString() },
-            });
-          }
+      /* ---- پاداش ستاره رزرو زمین ----
+         به ازای هر سانس رزرو شده ستاره به بازیکن تعلق می‌گیرد */
+      if (payerId && !input.payWithStars && !input.skipPayment) {
+        const starEconomy = await getStarEconomy();
+        const starsEarned = starts.length * starEconomy.starsPerBookingSlot;
+        if (starsEarned > 0) {
+          await mutateStars(tx, {
+            userId: payerId,
+            amount: starsEarned,
+            type: 'BOOKING_REWARD',
+            description: `پاداش ${starsEarned} ستاره بابت رزرو ${court.name}`,
+            referenceKey: `booking:${created.id}:stars-reward`,
+          });
         }
       }
 

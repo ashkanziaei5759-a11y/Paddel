@@ -18,6 +18,10 @@ import type {
 export const APP_NAME = 'Persian Padel';
 export const APP_NAME_FA = 'پرشین پدل';
 
+export const WALLET_TOPUP_AMOUNTS = [1_000_000, 2_000_000, 5_000_000, 10_000_000] as const;
+export const MIN_WALLET_TOPUP_TOMAN = 10_000;
+export const MAX_WALLET_TOPUP_TOMAN = 100_000_000;
+
 /** ترتیب سطوح از قوی‌ترین به ضعیف‌ترین — مبنای مقایسه در قوانین تورنومنت */
 export const LEVEL_ORDER: PlayerLevel[] = [
   'A_PLUS', 'A', 'A_MINUS',

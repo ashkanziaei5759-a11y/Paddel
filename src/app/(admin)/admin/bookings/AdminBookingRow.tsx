@@ -1,5 +1,7 @@
 'use client';
 
+import type { BookingPaymentMethod } from '@prisma/client';
+
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -26,7 +28,7 @@ interface BookingDto {
   /** خالی یعنی مشتری متفرقه (بدون حساب کاربری) */
   userId: string | null;
   guestPhone: string | null;
-  paymentMethod: 'WALLET' | 'POINTS' | 'CARD_TO_CARD' | 'FREE' | null;
+  paymentMethod: BookingPaymentMethod | null;
   cardAmount: string | null;
   cardReceipt: string | null;
   refundAmount: string | null;

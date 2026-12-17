@@ -3,6 +3,8 @@ import type { Prisma, WalletTxType } from '@prisma/client';
 import { prisma } from './db';
 import { AppError } from './api';
 
+export const DEFAULT_MAX_NEGATIVE_BALANCE_RIAL = 0n;
+
 export interface WalletMutation {
   userId: string;
   /** مثبت = واریز، منفی = برداشت (ریال) */
@@ -43,18 +45,25 @@ export async function mutateWallet(
   }
 
   // قفل انحصاری ردیف کیف پول تا پایان تراکنش
-  const locked = await tx.$queryRaw<{ id: string; balance: bigint }[]>`
-    SELECT id, balance FROM "wallets" WHERE "userId" = ${input.userId} FOR UPDATE
+  const locked = await tx.$queryRaw<{ id: string; balance: bigint; maxNegativeBalance: bigint | null }[]>`
+    SELECT id, balance, "maxNegativeBalance" FROM "wallets" WHERE "userId" = ${input.userId} FOR UPDATE
   `;
 
   if (locked.length === 0) throw new AppError('کیف پول کاربر یافت نشد.', 404);
 
   const walletId = locked[0].id;
   const balanceBefore = BigInt(locked[0].balance);
+  const maxNegative = BigInt(locked[0].maxNegativeBalance ?? DEFAULT_MAX_NEGATIVE_BALANCE_RIAL);
   const balanceAfter = balanceBefore + input.amount;
 
-  if (balanceAfter < 0n && !input.allowNegative) {
-    throw new AppError('موجودی کیف پول کافی نیست.', 402, 'INSUFFICIENT_FUNDS');
+  if (input.amount < 0n && balanceAfter < -maxNegative && !input.allowNegative) {
+    throw new AppError(
+      maxNegative > 0n
+        ? 'موجودی و سقف اعتبار کیف پول کافی نیست.'
+        : 'موجودی کیف پول کافی نیست.',
+      402,
+      'INSUFFICIENT_FUNDS',
+    );
   }
 
   await tx.wallet.update({
@@ -96,7 +105,9 @@ export async function mutateWalletStandalone(input: WalletMutation) {
 export async function getWallet(userId: string) {
   const wallet = await prisma.wallet.findUnique({ where: { userId } });
   if (wallet) return wallet;
-  return prisma.wallet.create({ data: { userId } });
+  return prisma.wallet.create({
+    data: { userId, maxNegativeBalance: DEFAULT_MAX_NEGATIVE_BALANCE_RIAL },
+  });
 }
 
 export async function getBalance(userId: string): Promise<bigint> {

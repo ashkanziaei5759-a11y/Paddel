@@ -18,6 +18,9 @@ export function UserAdminPanel({
   status,
   balance,
   points,
+  discountPercent = 0,
+  stars = 0,
+  maxNegativeBalanceToman,
 }: {
   userId: string;
   firstName: string;
@@ -27,12 +30,16 @@ export function UserAdminPanel({
   status: UserStatus;
   balance: string;
   points: number;
+  discountPercent?: number;
+  stars?: number;
+  maxNegativeBalanceToman: string;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [savingUser, setSavingUser] = useState(false);
   const [savingWallet, setSavingWallet] = useState(false);
   const [savingPoints, setSavingPoints] = useState(false);
+  const [savingStars, setSavingStars] = useState(false);
   const [converting, setConverting] = useState(false);
 
   async function post(url: string, body: unknown, method = 'POST') {
@@ -50,6 +57,7 @@ export function UserAdminPanel({
     event.preventDefault();
     setSavingUser(true);
     const form = new FormData(event.currentTarget);
+    const debtLimit = String(form.get('maxNegativeBalanceToman') ?? '');
     try {
       await post(
         `/api/admin/users/${userId}`,
@@ -59,6 +67,8 @@ export function UserAdminPanel({
           level: String(form.get('level') || ''),
           role: String(form.get('role') || ''),
           status: String(form.get('status') || ''),
+          discountPercent: Number(form.get('discountPercent') || 0),
+          ...(debtLimit !== maxNegativeBalanceToman ? { maxNegativeBalanceToman: debtLimit } : {}),
           ...(String(form.get('resetPassword') || '')
             ? { resetPassword: String(form.get('resetPassword')) }
             : {}),
@@ -71,6 +81,27 @@ export function UserAdminPanel({
       toast.error(error instanceof Error ? error.message : 'خطا در ذخیره اطلاعات.');
     } finally {
       setSavingUser(false);
+    }
+  }
+
+  async function adjustStars(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSavingStars(true);
+    const formEl = event.currentTarget;
+    const form = new FormData(formEl);
+    try {
+      const data = await post('/api/admin/stars/adjust', {
+        userId,
+        amount: Number(form.get('amount')),
+        description: String(form.get('description') || '') || undefined,
+      });
+      toast.success(`موجودی جدید ستاره: ${toFaDigits(data.stars)} ⭐`);
+      formEl.reset();
+      router.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'خطا در تغییر ستاره.');
+    } finally {
+      setSavingStars(false);
     }
   }
 
@@ -185,6 +216,41 @@ export function UserAdminPanel({
           </div>
         </div>
 
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="label" htmlFor="discountPercent">درصد تخفیف کاربر (٪)</label>
+            <input
+              id="discountPercent"
+              name="discountPercent"
+              type="number"
+              min="0"
+              max="100"
+              defaultValue={discountPercent}
+              className="field num text-left"
+              placeholder="مثلاً: 15"
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="maxNegativeBalanceToman">سقف حساب منفی (تومان)</label>
+            <input
+              id="maxNegativeBalanceToman"
+              name="maxNegativeBalanceToman"
+              type="text"
+              inputMode="numeric"
+              dir="ltr"
+              maxLength={20}
+              required
+              aria-describedby="maxNegativeBalanceHelp"
+              key={maxNegativeBalanceToman}
+              defaultValue={maxNegativeBalanceToman}
+              className="field num text-left"
+            />
+          </div>
+        </div>
+        <p className="helper text-[10.5px]" id="maxNegativeBalanceHelp">
+          پیش‌فرض صفر است. برای فعال کردن اعتبار منفی این کاربر، سقف بدهی مجاز را به تومان وارد کنید.
+        </p>
+
         <div>
           <label className="label" htmlFor="resetPassword">تعیین رمز عبور جدید (اختیاری)</label>
           <input
@@ -196,6 +262,35 @@ export function UserAdminPanel({
 
         <button type="submit" disabled={savingUser} className="btn-primary w-full">
           {savingUser ? <Spinner /> : 'ذخیره تغییرات'}
+        </button>
+      </form>
+
+      {/* ---- ستاره‌ها (پاداش وفاداری) ---- */}
+      <form onSubmit={adjustStars} className="card space-y-3 p-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-extrabold text-brand-800">موجودی ستاره‌ها ⭐</h2>
+          <span className="num badge-accent">{toFaDigits(stars)} ستاره</span>
+        </div>
+
+        <div>
+          <label className="label" htmlFor="stars-amount">مقدار تغییر ستاره</label>
+          <input
+            id="stars-amount" name="amount" type="number" dir="ltr"
+            className="field num text-left" placeholder="مثلاً: 10 یا 5-" required
+          />
+          <p className="helper">عدد مثبت برای افزایش و عدد منفی برای کسر ستاره وارد کنید.</p>
+        </div>
+
+        <div>
+          <label className="label" htmlFor="stars-desc">توضیح</label>
+          <input
+            id="stars-desc" name="description" className="field"
+            placeholder="مثلاً: پاداش وفاداری ویژه یا هدیه باشگاه"
+          />
+        </div>
+
+        <button type="submit" disabled={savingStars} className="btn-outline w-full">
+          {savingStars ? <Spinner /> : 'ثبت تغییر ستاره'}
         </button>
       </form>
 

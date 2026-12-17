@@ -4,11 +4,10 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { StoreCategory } from '@prisma/client';
-import { Minus, Package, Plus, ShoppingBag, Sparkles, Star, Wallet } from 'lucide-react';
+import { Minus, Package, Plus, ShoppingBag, Star, Wallet } from 'lucide-react';
 import { Sheet } from '@/components/ui/Sheet';
 import { Spinner } from '@/components/ui/Spinner';
 import { useToast } from '@/components/ui/Toast';
-import { Segmented } from '@/components/ui/Segmented';
 import { STORE_CATEGORY_LABEL } from '@/lib/constants';
 import { toFaDigits } from '@/lib/datetime';
 import { cn, formatNumber, formatToman } from '@/lib/utils';
@@ -36,39 +35,41 @@ export function MarketView({
   points,
   balance,
   openOrders,
+  discountPercent = 0,
+  maxNegativeBalance = '0',
 }: {
   products: ProductDto[];
   points: number;
   balance: string;
   openOrders: number;
+  discountPercent?: number;
+  maxNegativeBalance?: string;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [filter, setFilter] = useState<Filter>('ALL');
   const [active, setActive] = useState<ProductDto | null>(null);
   const [qty, setQty] = useState(1);
-  const [method, setMethod] = useState<'POINTS' | 'WALLET'>('POINTS');
   const [loading, setLoading] = useState(false);
 
   const categories = [...new Set(products.map((p) => p.category))];
   const shown = filter === 'ALL' ? products : products.filter((p) => p.category === filter);
-  /* بالای صفحه کالاهایی که با پول فروخته می‌شوند، پایین‌تر بخش امتیازی */
-  const marketItems = shown.filter((p) => p.section !== 'POINT_SHOP');
-  const pointItems = shown.filter((p) => p.section === 'POINT_SHOP');
+  const marketItems = shown;
 
   function open(p: ProductDto) {
     setActive(p);
     setQty(1);
-    setMethod(p.pricePoints != null ? 'POINTS' : 'WALLET');
   }
 
   /* بن رزرو کالای فیزیکی نیست: نه تعداد دارد، نه تحویل حضوری. */
   const isVoucher = active?.voucherKind != null;
 
-  const totalPoints = active?.pricePoints != null ? active.pricePoints * qty : 0;
-  const totalRial = active?.priceRial ? BigInt(active.priceRial) * BigInt(qty) : 0n;
-  const short =
-    method === 'POINTS' ? totalPoints > points : totalRial > BigInt(balance);
+  const listRial = active?.priceRial ? BigInt(active.priceRial) * BigInt(qty) : 0n;
+  const userDiscount = discountPercent > 0 ? (listRial * BigInt(discountPercent)) / 100n : 0n;
+  const totalRial = listRial > userDiscount ? listRial - userDiscount : 0n;
+  const maxNegative = BigInt(maxNegativeBalance || '0');
+  const availableFunds = BigInt(balance) + maxNegative;
+  const short = totalRial > availableFunds;
 
   async function buy() {
     if (!active) return;
@@ -77,7 +78,7 @@ export function MarketView({
       await apiFetch('/api/store', {
         method: 'POST',
         timeoutMs: API_TIMEOUT.money,
-        body: JSON.stringify({ productId: active.id, quantity: qty, method }),
+        body: JSON.stringify({ productId: active.id, quantity: qty, method: 'WALLET' }),
       });
 
       toast.success(
@@ -170,46 +171,11 @@ export function MarketView({
         </section>
       )}
 
-      {/* بخش امتیازی — هرچه با امتیاز خریده می‌شود، از جمله بن رزرو */}
-      {pointItems.length > 0 && (
-        <section>
-          <div className="mb-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-accent-600" strokeWidth={2.2} aria-hidden="true" />
-              <h2 className="text-sm font-black text-brand-800">فروشگاه امتیازی</h2>
-            </div>
-            <span className="num rounded-xl bg-accent/15 px-2.5 py-1 text-[10.5px] font-black text-accent-700">
-              {toFaDigits(points)} امتیاز
-            </span>
-          </div>
-          <p className="mb-3 text-[11px] font-semibold leading-6 text-brand-400">
-            امتیازهایی که از تورنومنت‌ها و باشگاه می‌گیرید را اینجا خرج کنید.
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            {pointItems.map((p) => (
-              <ProductCard key={p.id} product={p} onOpen={open} />
-            ))}
-          </div>
-        </section>
-      )}
-
       <Sheet open={active !== null} onClose={() => setActive(null)} title={active?.name}>
         {active && (
           <div className="space-y-4">
             {active.description && (
               <p className="text-xs leading-6 text-brand-500">{active.description}</p>
-            )}
-
-            {/* روش پرداخت */}
-            {active.pricePoints != null && active.priceRial && (
-              <Segmented
-                value={method}
-                onChange={setMethod}
-                options={[
-                  { value: 'POINTS', label: 'با امتیاز' },
-                  { value: 'WALLET', label: 'از کیف پول' },
-                ]}
-              />
             )}
 
             {!isVoucher && (
@@ -240,7 +206,7 @@ export function MarketView({
             )}
 
             {isVoucher && (
-              <div className="rounded-2xl bg-brand-50 px-4 py-3 text-xs font-bold leading-6 text-brand-700">
+              <div className="rounded-2xl bg-accent/10 px-4 py-3 text-xs font-bold leading-6 text-brand-700">
                 {active.voucherKind === 'FREE_SESSION'
                   ? 'با این بن، هزینه‌ی یک رزرو زمین به‌طور کامل رایگان می‌شود.'
                   : `با این بن، ${toFaDigits(active.voucherPercent ?? 0)}٪ از هزینه‌ی یک رزرو کم می‌شود.`}
@@ -252,29 +218,46 @@ export function MarketView({
 
             <div className="divider" />
 
+            {userDiscount > 0n && (
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span className="text-brand-400">تخفیف کاربر ({toFaDigits(discountPercent)}٪)</span>
+                <span className="num text-success">{formatToman(userDiscount)}</span>
+              </div>
+            )}
+
             <div className="flex items-center justify-between">
               <span className="text-sm font-extrabold text-brand-800">مبلغ نهایی</span>
-              <span className="num text-lg font-black text-brand-800">
-                {method === 'POINTS'
-                  ? `${toFaDigits(totalPoints)} امتیاز`
-                  : formatToman(totalRial)}
+              <span className="flex items-baseline gap-2">
+                {userDiscount > 0n && (
+                  <span className="num text-[11px] font-bold text-brand-300 line-through">
+                    {formatToman(listRial)}
+                  </span>
+                )}
+                <span className="num text-lg font-black text-brand-800">
+                  {formatToman(totalRial)}
+                </span>
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span className="text-brand-400">
-                {method === 'POINTS' ? 'امتیاز شما' : 'موجودی کیف پول'}
-              </span>
-              <span className={cn('num', short ? 'text-danger' : 'text-success')}>
-                {method === 'POINTS' ? formatNumber(points) : formatToman(BigInt(balance))}
-              </span>
+            <div className="space-y-1 rounded-xl bg-surface-muted p-3 text-[11px]">
+              <div className="flex items-center justify-between font-bold">
+                <span className="text-brand-400">موجودی کیف پول</span>
+                <span className={cn('num', BigInt(balance) < 0n ? 'text-danger' : 'text-brand-700')}>
+                  {formatToman(BigInt(balance))}
+                  {BigInt(balance) < 0n && ' (بدهکار)'}
+                </span>
+              </div>
+              {maxNegative > 0n && (
+                <div className="flex items-center justify-between text-[10.5px] font-semibold text-brand-400">
+                  <span>سقف بدهی مجاز (اعتبار منفی)</span>
+                  <span className="num font-bold text-brand-600">{formatToman(maxNegative)}</span>
+                </div>
+              )}
             </div>
 
             {short ? (
               <div className="rounded-2xl bg-danger/[.06] px-4 py-3 text-xs font-bold leading-6 text-danger">
-                {method === 'POINTS'
-                  ? 'امتیاز شما برای این خرید کافی نیست.'
-                  : 'موجودی کیف پول شما کافی نیست.'}
+                موجودی کیف پول شما کافی نیست.
               </div>
             ) : (
               <button type="button" onClick={buy} disabled={loading} className="btn-accent btn-lg w-full">
@@ -340,12 +323,9 @@ function ProductCard({
                 {STORE_CATEGORY_LABEL[p.category]}
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {p.pricePoints != null && (
-                  <span className="badge-accent num">{toFaDigits(p.pricePoints)} امتیاز</span>
-                )}
                 {p.priceRial && (
                   <span className="badge-brand num">
-                    {formatToman(BigInt(p.priceRial), { withUnit: false })}
+                    {formatToman(BigInt(p.priceRial))}
                   </span>
                 )}
               </div>
