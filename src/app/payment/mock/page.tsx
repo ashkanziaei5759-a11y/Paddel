@@ -1,5 +1,4 @@
 import { notFound, redirect } from 'next/navigation';
-import { activeGatewayId } from '@/lib/payments';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +11,7 @@ export default async function MockGatewayPage({
 }: {
   searchParams: Promise<{ ref?: string; amount?: string; callback?: string }>;
 }) {
-  if ((await activeGatewayId()) !== 'mock') notFound();
+  if (process.env.PAYMENT_PROVIDER !== 'mock') notFound();
   if (process.env.NODE_ENV === 'production' && process.env.ALLOW_MOCK_PAYMENT !== 'true') notFound();
 
   const { ref, amount, callback } = await searchParams;
