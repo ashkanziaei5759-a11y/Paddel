@@ -62,7 +62,7 @@ jobs:
               --exclude=./node_modules --exclude=./.next --exclude=./.next_static_archive --exclude=./.git --exclude=./.github \
               --exclude='./.env*' --exclude='*.env' --exclude='./ecosystem.config.*' --exclude=./deploy.sh \
               --exclude=./public/uploads --exclude=./uploads --exclude=./storage --exclude='./backup*' \
-              --exclude='./*.sql' --exclude='./backups' --exclude='*.dump' --exclude='*.gz' --exclude='*.tgz' --exclude='*.zip' \
+              --exclude='./backups' --exclude='*.dump' --exclude='*.gz' --exclude='*.tgz' --exclude='*.zip' \
               --exclude='*.tar' --exclude='*.log' --exclude='*.pem' --exclude='*.key' ." > "$RUNNER_TEMP/snap.tgz"
           mkdir -p "$RUNNER_TEMP/snap"
           tar xzf "$RUNNER_TEMP/snap.tgz" -C "$RUNNER_TEMP/snap"
