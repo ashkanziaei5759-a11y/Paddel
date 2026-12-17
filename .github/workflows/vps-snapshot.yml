@@ -1,0 +1,89 @@
+# فقط‌خواندنی: از کدی که الان روی VPS اجرا می‌شود یک کپی برمی‌دارد و در
+# شاخه‌ی جداگانه‌ی `vps-snapshot` ذخیره می‌کند. روی سرور چیزی را تغییر نمی‌دهد،
+# deploy.sh را اجرا نمی‌کند و برنامه را ری‌استارت نمی‌کند.
+name: VPS snapshot (read-only)
+
+on:
+  push:
+    branches: [claude/vibrant-ramanujan-9ru5ps]
+    paths: ['.github/workflows/vps-snapshot.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: SSH key
+        env:
+          KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id
+          chmod 600 ~/.ssh/id
+
+      - name: Inspect the server (read-only)
+        env:
+          HOST: ${{ secrets.SERVER_HOST }}
+          SUSER: ${{ secrets.SERVER_USER }}
+        run: |
+          ssh -i ~/.ssh/id -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$SUSER@$HOST" 'bash -s' > "$RUNNER_TEMP/inspect.txt" <<'REMOTE'
+          cd /var/www/persianpadel || { echo "NO PROJECT DIR"; exit 1; }
+          echo "== HEAD"; git log -1 --format='%H %ci %s'
+          echo "== BRANCH"; git branch --show-current
+          echo "== STATUS (tracked changes)"; git status --porcelain --untracked-files=no | head -300
+          echo "== UNTRACKED"; git ls-files --others --exclude-standard | grep -v '^node_modules/' | head -300
+          echo "== STASH"; git stash list
+          echo "== REFLOG"; git reflog -15 --format='%h %gd %gs %ci'
+          echo "== MIGRATIONS"; ls prisma/migrations
+          echo "== FILES CHANGED SINCE 2026-11-20"
+          find . \( -path ./node_modules -o -path ./.next -o -path ./.git \) -prune -o -type f -newermt '2026-11-20' -printf '%TY-%Tm-%Td %TH:%TM %p\n' | sort | tail -300
+          echo "== /var/www"; ls -la /var/www
+          echo "== BUILD"; cat .next/BUILD_ID 2>/dev/null; echo; ls -ld --time-style=full-iso .next 2>/dev/null
+          echo "== PM2"; pm2 ls 2>/dev/null | sed 's/│/|/g' | cut -c1-140
+          echo "== HTTP"; curl -s -o /dev/null -m 10 -w 'local health %{http_code}\n' http://127.0.0.1:3000/api/health
+          echo "== DEPLOY.SH (git/backup lines)"; grep -nE 'git |stash|backup|cp |rsync|tar ' deploy.sh 2>/dev/null
+          REMOTE
+          cat "$RUNNER_TEMP/inspect.txt"
+          echo "HEAD_SHA=$(sed -n '/^== HEAD/{n;p;q}' "$RUNNER_TEMP/inspect.txt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Copy source files (no secrets, no user data)
+        env:
+          HOST: ${{ secrets.SERVER_HOST }}
+          SUSER: ${{ secrets.SERVER_USER }}
+        run: |
+          ssh -i ~/.ssh/id -o BatchMode=yes "$SUSER@$HOST" \
+            "cd /var/www/persianpadel && tar czf - \
+              --exclude=./node_modules --exclude=./.next --exclude=./.git --exclude=./.github \
+              --exclude='./.env*' --exclude='*.env' --exclude='./ecosystem.config.*' --exclude=./deploy.sh \
+              --exclude=./public/uploads --exclude=./uploads --exclude=./storage --exclude='./backup*' \
+              --exclude='*.sql' --exclude='*.dump' --exclude='*.gz' --exclude='*.tgz' --exclude='*.zip' \
+              --exclude='*.tar' --exclude='*.log' --exclude='*.pem' --exclude='*.key' ." > "$RUNNER_TEMP/snap.tgz"
+          mkdir -p "$RUNNER_TEMP/snap"
+          tar xzf "$RUNNER_TEMP/snap.tgz" -C "$RUNNER_TEMP/snap"
+          echo "== large files left out:"; find "$RUNNER_TEMP/snap" -type f -size +15M -print -delete
+
+      - name: Save to branch vps-snapshot
+        run: |
+          test -n "$HEAD_SHA"
+          git config user.name "vps-snapshot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B vps-snapshot "$HEAD_SHA"
+          rsync -a --delete --exclude .git --exclude .github \
+            --exclude '.env*' --exclude '*.sql' --exclude '*.log' --exclude '*.zip' --exclude '*.tar' --exclude '*.gz' \
+            "$RUNNER_TEMP/snap/" ./
+          git add -A
+          git status --short | head -300
+          # هیچ رمز یا کلیدی نباید به گیت‌هاب برود: فقط خطوطِ تازه بررسی می‌شوند
+          if git diff --cached -U0 | grep '^+' \
+               | grep -iE 'BEGIN [A-Z ]*PRIVATE KEY|postgres(ql)?://[^@" ]+:[^@" ]+@|merchant[_a-z]*.{0,4}[0-9a-f]{8}-[0-9a-f]{4}-' \
+               | grep -vE 'postgres:postgres@|USER:PASSWORD|user:password|change-me|process\.env|\$\{|<'; then
+            echo "Possible secret in the lines above — not pushing."; exit 1
+          fi
+          git commit -m "Snapshot of the code running on the VPS ($(date -u +%F))" || echo "No differences from $HEAD_SHA"
+          git push origin vps-snapshot
